@@ -1,0 +1,24 @@
+启封 (Qifeng)
+Copyright 2026 启封 contributors
+
+本项目自己的代码以 Apache License 2.0 发布（见 LICENSE）。
+
+用到的第三方组件：
+
+- zip4j 2.11.5 — Apache License 2.0
+- Apache Commons Compress 1.28.0 / Commons IO / Commons Lang3 — Apache License 2.0
+- XZ for Java 1.10 — BSD Zero Clause License (0BSD)
+- AndroidX Core — Apache License 2.0
+- UnRAR 7.23（third_party/unrar，作者 Alexander Roshal）— UnRAR License（不是开源许可）
+  完整条款见 third_party/unrar/license.txt。按其要求转载如下：
+
+  UnRAR source code may be used in any software to handle RAR archives
+  without limitations free of charge, but cannot be used to develop RAR
+  (WinRAR) compatible archiver and to re-create RAR compression algorithm,
+  which is proprietary. Distribution of modified UnRAR source code in separate
+  form or as a part of other software is permitted, provided that full text of
+  this paragraph, starting from "UnRAR source code" words, is included in
+  license, or in documentation if license is not available, and in source code
+  comments of resulting package.
+
+  也就是说：third_party/unrar 只能用来「解压」RAR，不能拿去做 RAR 压缩软件。

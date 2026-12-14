@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 立体纸盒 + 金属拉链：渐变、投影、高光 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 柔和投影（三层叠出虚化感） -->
+    <path android:fillColor="#14000000"
+        android:pathData="M27,80.5 a27,5 0 1,0 54,0 a27,5 0 1,0 -54,0 Z" />
+    <path android:fillColor="#1C000000"
+        android:pathData="M31,80.5 a23,3.6 0 1,0 46,0 a23,3.6 0 1,0 -46,0 Z" />
+    <path android:fillColor="#24000000"
+        android:pathData="M36,80.5 a18,2.4 0 1,0 36,0 a18,2.4 0 1,0 -36,0 Z" />
+
+    <!-- 盒身 -->
+    <path android:pathData="M33,45 L75,45 L75,74 Q75,79.5 69.5,79.5 L38.5,79.5 Q33,79.5 33,74 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="0" android:startY="45"
+                android:endX="0" android:endY="80">
+                <item android:offset="0" android:color="#FFF7EFE4" />
+                <item android:offset="1" android:color="#FFE2D1B9" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- 盒身左右两侧暗部，增加体积 -->
+    <path android:pathData="M33,45 L75,45 L75,74 Q75,79.5 69.5,79.5 L38.5,79.5 Q33,79.5 33,74 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="33" android:startY="0"
+                android:endX="75" android:endY="0">
+                <item android:offset="0" android:color="#1A7A5A3A" />
+                <item android:offset="0.18" android:color="#007A5A3A" />
+                <item android:offset="0.82" android:color="#007A5A3A" />
+                <item android:offset="1" android:color="#267A5A3A" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- 盖子投在盒身上的阴影 -->
+    <path android:pathData="M33,45 L75,45 L75,51 L33,51 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="0" android:startY="45"
+                android:endX="0" android:endY="51">
+                <item android:offset="0" android:color="#4D8A6440" />
+                <item android:offset="1" android:color="#008A6440" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 拉链凹槽 -->
+    <path android:pathData="M50,45 L58,45 L58,62 L50,62 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="50" android:startY="0"
+                android:endX="58" android:endY="0">
+                <item android:offset="0" android:color="#FFCDB89C" />
+                <item android:offset="0.5" android:color="#FFE4D4BE" />
+                <item android:offset="1" android:color="#FFCDB89C" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 盖子 -->
+    <path android:pathData="M29,35 Q29,30.5 33.5,30.5 L74.5,30.5 Q79,30.5 79,35 L79,42 Q79,45.5 75.5,45.5 L32.5,45.5 Q29,45.5 29,42 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="0" android:startY="30.5"
+                android:endX="0" android:endY="45.5">
+                <item android:offset="0" android:color="#FFFFFFFF" />
+                <item android:offset="1" android:color="#FFEFE3D2" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- 盖子顶部高光 -->
+    <path android:fillColor="#CCFFFFFF"
+        android:pathData="M33.5,31.3 L74.5,31.3 Q77.6,31.3 78.1,33.6 L29.9,33.6 Q30.4,31.3 33.5,31.3 Z" />
+    <!-- 盖子底边描线 -->
+    <path android:fillColor="#33A0805A"
+        android:pathData="M32.5,44.7 L75.5,44.7 L75.5,45.5 L32.5,45.5 Z" />
+
+    <!-- 拉链齿（金属） -->
+    <path android:pathData="M50.5,31 L54.5,31 L54.5,34 L50.5,34 Z M53.5,36 L57.5,36 L57.5,39 L53.5,39 Z M50.5,41 L54.5,41 L54.5,44 L50.5,44 Z M53.5,46 L57.5,46 L57.5,49 L53.5,49 Z M50.5,51 L54.5,51 L54.5,54 L50.5,54 Z M53.5,56 L57.5,56 L57.5,59 L53.5,59 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="50" android:startY="0"
+                android:endX="58" android:endY="0">
+                <item android:offset="0" android:color="#FF6E655C" />
+                <item android:offset="0.45" android:color="#FF3A332D" />
+                <item android:offset="1" android:color="#FF26211D" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 拉头底座 -->
+    <path android:pathData="M49,60 Q49,58.5 50.5,58.5 L57.5,58.5 Q59,58.5 59,60 L59,62 L49,62 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="49" android:startY="0"
+                android:endX="59" android:endY="0">
+                <item android:offset="0" android:color="#FF7C7268" />
+                <item android:offset="0.5" android:color="#FF3E3730" />
+                <item android:offset="1" android:color="#FF2A241F" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- 拉片 -->
+    <path android:pathData="M50.3,61.5 L57.7,61.5 L57.7,71.5 Q57.7,75 54,75 Q50.3,75 50.3,71.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="50" android:startY="0"
+                android:endX="58" android:endY="0">
+                <item android:offset="0" android:color="#FF857A6F" />
+                <item android:offset="0.4" android:color="#FF4A4239" />
+                <item android:offset="1" android:color="#FF2A241F" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- 拉片高光 -->
+    <path android:fillColor="#59FFFFFF"
+        android:pathData="M51.1,62.3 L52.2,62.3 L52.2,71.6 Q52.2,73.2 51.6,73.6 Q51.1,72.8 51.1,71.5 Z" />
+    <!-- 拉片孔 -->
+    <path android:fillColor="#FFC9663F"
+        android:pathData="M52.4,70.6 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0 Z" />
+</vector>

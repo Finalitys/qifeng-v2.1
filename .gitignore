@@ -1,0 +1,19 @@
+# 签名密钥：绝对不能上传
+keystore/
+*.jks
+*.keystore
+
+# 自用版（带吉祥物），不公开
+app/src/personal/
+
+# 本机配置和编译产物
+local.properties
+.gradle/
+build/
+app/build/
+app/.cxx/
+.idea/
+*.iml
+*.apk
+.DS_Store
+Thumbs.db

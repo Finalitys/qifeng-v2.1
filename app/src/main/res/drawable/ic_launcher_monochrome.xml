@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 米白色纸盒 + 墨色拉链 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 盒身 -->
+    <path android:fillColor="#F2E9DA"
+        android:pathData="M34,44 L74,44 L74,76 Q74,80 70,80 L38,80 Q34,80 34,76 Z" />
+    <!-- 盒盖 -->
+    <path android:fillColor="#FFFDF8"
+        android:pathData="M30,34 Q30,31 33,31 L75,31 Q78,31 78,34 L78,44 L30,44 Z" />
+    <!-- 盖子阴影 -->
+    <path android:fillColor="#E2D5C1"
+        android:pathData="M34,44 L74,44 L74,47 L34,47 Z" />
+    <!-- 拉链齿 -->
+    <path android:fillColor="#2B2622"
+        android:pathData="M50,31 L54,31 L54,34 L50,34 Z M54,36 L58,36 L58,39 L54,39 Z M50,41 L54,41 L54,44 L50,44 Z M54,46 L58,46 L58,49 L54,49 Z M50,51 L54,51 L54,54 L50,54 Z M54,56 L58,56 L58,59 L54,59 Z" />
+    <!-- 拉头 -->
+    <path android:fillColor="#2B2622"
+        android:pathData="M50,60 L58,60 L58,70 Q58,73 55,73 L53,73 Q50,73 50,70 Z" />
+    <path android:fillColor="#D97757"
+        android:pathData="M52.5,68 a1.5,1.5 0 1,0 3,0 a1.5,1.5 0 1,0 -3,0 Z" />
+</vector>

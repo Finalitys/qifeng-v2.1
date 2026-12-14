@@ -1,0 +1,75 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace = "com.jieyahe.app"
+    compileSdk = 37
+    defaultConfig {
+        applicationId "com.jieyahe.app"
+        minSdkVersion 26
+        targetSdkVersion 37
+        versionCode 12
+        versionName "2.1"
+        ndk {
+            // 只打包真机常用的两种 CPU，安装包更小
+            abiFilters 'arm64-v8a', 'armeabi-v7a'
+        }
+    }
+    // 两个版本：oss = 开源版（没有吉祥物）；personal = 自用版（带小克）。
+    // src/personal 不上传到 GitHub，别人下载代码时没有这个文件夹，就只编开源版。
+    flavorDimensions = ["edition"]
+    productFlavors {
+        oss {
+            dimension = "edition"
+        }
+        if (file('src/personal').exists()) {
+            personal {
+                dimension = "edition"
+            }
+        }
+    }
+    ndkVersion = "30.0.16248370"
+    externalNativeBuild {
+        cmake {
+            path = file('src/main/cpp/CMakeLists.txt')
+        }
+    }
+    // 正式版签名：读取项目根目录 keystore/keystore.properties
+    def ksFile = rootProject.file('keystore/keystore.properties')
+    signingConfigs {
+        release {
+            if (ksFile.exists()) {
+                def ks = new Properties()
+                ksFile.withReader('UTF-8') { ks.load(it) }
+                storeFile rootProject.file(ks['storeFile'])
+                storePassword ks['storePassword']
+                keyAlias ks['keyAlias']
+                keyPassword ks['keyPassword']
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (ksFile.exists()) signingConfig signingConfigs.release
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    packaging {
+        resources {
+            excludes += ['META-INF/LICENSE*', 'META-INF/NOTICE*', 'META-INF/DEPENDENCIES', 'META-INF/versions/**', 'module-info.class']
+        }
+    }
+    lint {
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core:1.19.1'
+    implementation 'net.lingala.zip4j:zip4j:2.11.5'
+    implementation 'org.apache.commons:commons-compress:1.28.0'
+    implementation 'org.tukaani:xz:1.10'
+}

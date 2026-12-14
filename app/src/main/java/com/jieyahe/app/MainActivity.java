@@ -1,0 +1,3141 @@
+package com.jieyahe.app;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Insets;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.media.MediaScannerConnection;
+import android.media.ThumbnailUtils;
+import android.util.LruCache;
+import android.util.Size;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.StatFs;
+import android.os.SystemClock;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.provider.Settings;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
+import android.view.inputmethod.InputMethodManager;
+import android.webkit.MimeTypeMap;
+import android.widget.BaseAdapter;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+import android.window.OnBackInvokedDispatcher;
+
+import androidx.core.content.FileProvider;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.text.Collator;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+
+public class MainActivity extends Activity {
+
+    // 深色暖色调配色
+    static final int BG = 0xFF1F1E1D;        // 深色底
+    static final int SHEET = 0xFF2A2927;     // 弹出卡片
+    static final int MENU = 0xF52C2B29;      // 菜单（略透）
+    static final int LINE = 0x14FFFFFF;      // 分割线
+    static final int ACCENT = 0xFFD97757;    // 陶土橙
+    static final int ON_ACCENT = 0xFFFFFFFF;
+    static final int INK = 0xFFF0EEE6;       // 主文字
+    static final int MUTED = 0xFF9C988E;     // 次要文字
+    static final int RED = 0xFFFF6B5E;       // 删除
+
+    static final int REQ_PICK = 1;
+    static final int REQ_PERM = 2;
+    static final int REQ_IMPORT = 3;
+    static final int REQ_CAMERA = 4;
+
+    static final String[] SORTS = {"默认", "名称", "日期", "类型", "大小"};
+
+    enum Screen {HOME, ARCHIVE, TRASH}
+
+    private final ExecutorService exec = Executors.newSingleThreadExecutor();
+    private final ExecutorService listExec = Executors.newSingleThreadExecutor();   // 读文件夹，不卡界面
+    private final ExecutorService thumbExec = Executors.newFixedThreadPool(2);      // 做缩略图
+    static final Archives.Progress NOOP = new Archives.Progress() {
+        @Override
+        public boolean cancelled() {
+            return false;
+        }
+
+        @Override
+        public void onFile(String name) {
+        }
+
+        @Override
+        public void onBytes(long n) {
+        }
+    };
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private float dp;
+
+    private FrameLayout root;
+    private FrameLayout content;
+    private Screen screen = Screen.HOME;
+
+    // 三页：文件管理 | 首页 | 位置
+    private Pager pager;
+    private FrameLayout pageFiles, pageHome, pagePlaces;
+    private View homeKe;   // 首页吉祥物（开源版没有，是 null）
+
+    // 当前打开的压缩包
+    private File archFile;
+    private String archName;
+    private boolean archTemp;
+    private Archives.Kind archKind;
+    private char[] password;
+    private List<Archives.Item> items;
+    private long totalBytes;
+
+    // 文件管理
+    private File fmRoot, fmDir;
+    private String fmRootName;
+    private int sortMode;
+    private boolean searching, selecting;
+    private String query = "";
+    private final Set<File> selected = new LinkedHashSet<>();
+    private final List<File> clip = new ArrayList<>();
+    private boolean clipCut;
+    private File cameraFile;
+    private final List<Entry> fmAll = new ArrayList<>();
+    private final List<Entry> fmShown = new ArrayList<>();
+    private BaseAdapter fmAdapter;
+    private ListView fmList;
+    private File fmListDir;
+    private TextView fmTitle;
+    private int fmGen;
+    private final Map<String, List<Entry>> fmCache = new LinkedHashMap<String, List<Entry>>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, List<MainActivity.Entry>> e) {
+            return size() > 8;     // 记住最近 8 个文件夹，返回上一级时立刻显示
+        }
+    };
+    private final Map<String, Long> fmCacheSig = new HashMap<>();
+    private final Map<String, int[]> fmScroll = new HashMap<>();
+
+    // 缩略图
+    private final LruCache<String, Bitmap> thumbs = new LruCache<String, Bitmap>(
+            (int) Math.min(32 * 1024, Runtime.getRuntime().maxMemory() / 1024 / 12)) {
+        @Override
+        protected int sizeOf(String k, Bitmap b) {
+            return Math.max(1, b.getByteCount() / 1024);
+        }
+    };
+    private final Set<String> thumbPending = new HashSet<>();
+    private final Set<String> thumbFailed = new HashSet<>();
+    private final Map<String, Boolean> thumbWanted = new ConcurrentHashMap<>();
+
+    private Trash trash;
+    private LinearLayout fmSegments, fmBar;
+
+    // 弹出菜单（盖在整个窗口上）
+    private FrameLayout menuLayer;
+
+    // 进度遮罩
+    private FrameLayout overlay;
+    private TextView ovDetail, ovPercent, ovCancel;
+    private ProgressBar ovBar;
+    private String ovVerb = "已解出";
+    private boolean busy;
+    private volatile boolean cancel;
+    private volatile long opTotal;
+
+    private Runnable pendingAfterPermission;
+
+    // ================= 生命周期 =================
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        dp = getResources().getDisplayMetrics().density;
+        root = new FrameLayout(this);
+        root.setBackground(backdrop());
+        content = new FrameLayout(this);
+        root.addView(content, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(root);
+        setupSystemBars();
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
+        }
+        pager = new Pager(this);
+        pageFiles = new FrameLayout(this);
+        pageHome = new FrameLayout(this);
+        pagePlaces = new FrameLayout(this);
+        pager.addPage(pageFiles);
+        pager.addPage(pageHome);
+        pager.addPage(pagePlaces);
+        pager.goTo(1, false);
+        pager.setListener(p -> {
+            Mascot.setPaused(homeKe, p != 1);   // 看不见就让它歇着，省电
+            hideKeyboard();
+        });
+        if (state != null && state.getString("camera") != null) cameraFile = new File(state.getString("camera"));
+        trash = new Trash(new File(outputRoot(), ".最近删除"));
+        listExec.execute(() -> trash.purgeExpired(System.currentTimeMillis()));   // 超过 30 天的彻底删掉
+        cleanCache();
+        showHome();
+        handleIntent(getIntent());
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        if (cameraFile != null) out.putString("camera", cameraFile.getAbsolutePath());   // 拍照时 App 可能被系统回收
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        handleIntent(intent);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (screen == Screen.HOME && !busy && menuLayer == null) showHome();
+    }
+
+    @Override
+    protected void onDestroy() {
+        cancel = true;
+        exec.shutdownNow();
+        listExec.shutdownNow();
+        thumbExec.shutdownNow();
+        if (isFinishing()) closeArchive();
+        super.onDestroy();
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        handleBack();
+    }
+
+    private void handleBack() {
+        if (menuLayer != null) {
+            closeMenu();
+            return;
+        }
+        if (busy) return;
+        if (screen == Screen.ARCHIVE) {
+            closeArchive();
+            showHome();
+            return;
+        }
+        if (screen == Screen.TRASH) {
+            showHome();
+            return;
+        }
+        int p = pager.current();
+        if (p == 0) {
+            if (selecting) {
+                exitSelecting();
+            } else if (searching) {
+                searching = false;
+                query = "";
+                hideKeyboard();
+                refreshFiles();
+            } else if (!fmDir.equals(fmRoot) && fmDir.getParentFile() != null) {
+                fmDir = fmDir.getParentFile();
+                refreshFiles();
+            } else {
+                pager.goTo(1, true);
+            }
+        } else if (p == 2) {
+            pager.goTo(1, true);
+        } else {
+            finish();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void setupSystemBars() {
+        Window w = getWindow();
+        if (Build.VERSION.SDK_INT >= 30) {
+            w.setDecorFitsSystemWindows(false);
+            WindowInsetsController c = w.getInsetsController();
+            if (c != null) {
+                int f = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                c.setSystemBarsAppearance(0, f); // 深色底配浅色状态栏图标
+            }
+            w.setNavigationBarColor(Color.TRANSPARENT);
+        } else {
+            int f = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+            if (Build.VERSION.SDK_INT >= 27) {
+                w.setNavigationBarColor(Color.TRANSPARENT);
+            } else {
+                w.setNavigationBarColor(BG);
+            }
+            w.getDecorView().setSystemUiVisibility(f);
+        }
+        w.setStatusBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= 29) w.setNavigationBarContrastEnforced(false);
+        root.setOnApplyWindowInsetsListener((v, in) -> {
+            int l, t, r, b;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets s = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                l = s.left;
+                t = s.top;
+                r = s.right;
+                b = s.bottom;
+            } else {
+                l = in.getSystemWindowInsetLeft();
+                t = in.getSystemWindowInsetTop();
+                r = in.getSystemWindowInsetRight();
+                b = in.getSystemWindowInsetBottom();
+            }
+            v.setPadding(l, t, r, b);
+            return in;
+        });
+    }
+
+    // ================= 权限 =================
+
+    /** 是否能直接管理手机里的文件（安卓 11 起是「所有文件访问权限」）。 */
+    private boolean hasAllFiles() {
+        if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager();
+        return checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void askAllFiles() {
+        new AlertDialog.Builder(this)
+                .setTitle("开启「所有文件访问权限」")
+                .setMessage("开启后，启封才能打开「下载」「相册」「内部存储」里的文件，并在里面压缩、复制、移动。\n\n启封没有联网权限，文件只在你的手机上处理，不会传到任何地方。")
+                .setPositiveButton("去开启", (d, w) -> requestAllFiles())
+                .setNegativeButton("以后再说", null)
+                .show();
+    }
+
+    private void requestAllFiles() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception e) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                } catch (Exception e2) {
+                    toast("请在系统设置 → 应用 → 启封里开启「所有文件访问权限」");
+                }
+            }
+        } else {
+            pendingAfterPermission = this::showHome;
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                    Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_PERM);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
+        super.onRequestPermissionsResult(req, perms, res);
+        if (req != REQ_PERM) return;
+        Runnable r = pendingAfterPermission;
+        pendingAfterPermission = null;
+        if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) {
+            if (r != null) r.run();
+        } else {
+            alert("需要存储权限", "解压和管理文件要用到手机存储，需要你允许存储权限。");
+        }
+    }
+
+    // ================= 打开压缩包 =================
+
+    private void pickFile() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        try {
+            startActivityForResult(i, REQ_PICK);
+        } catch (ActivityNotFoundException e) {
+            Intent g = new Intent(Intent.ACTION_GET_CONTENT);
+            g.addCategory(Intent.CATEGORY_OPENABLE);
+            g.setType("*/*");
+            try {
+                startActivityForResult(g, REQ_PICK);
+            } catch (ActivityNotFoundException e2) {
+                toast("手机上找不到文件选择器");
+            }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == REQ_PICK && res == RESULT_OK && data != null && data.getData() != null) {
+            openArchiveUri(data.getData());
+        } else if (req == REQ_IMPORT && res == RESULT_OK && data != null) {
+            List<Uri> uris = new ArrayList<>();
+            ClipData cd = data.getClipData();
+            if (cd != null) {
+                for (int i = 0; i < cd.getItemCount(); i++) {
+                    Uri u = cd.getItemAt(i).getUri();
+                    if (u != null) uris.add(u);
+                }
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+            if (!uris.isEmpty()) importUris(uris);
+        } else if (req == REQ_CAMERA) {
+            File f = cameraFile;
+            cameraFile = null;
+            if (f != null) {
+                if (res == RESULT_OK && f.length() > 0) {
+                    scan(f);
+                    toast("照片已存到「" + f.getParentFile().getName() + "」");
+                } else {
+                    f.delete();
+                }
+            }
+            refreshFiles();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void handleIntent(Intent in) {
+        if (in == null) return;
+        Uri u = null;
+        if (Intent.ACTION_VIEW.equals(in.getAction())) {
+            u = in.getData();
+        } else if (Intent.ACTION_SEND.equals(in.getAction())) {
+            u = Build.VERSION.SDK_INT >= 33
+                    ? in.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class)
+                    : in.getParcelableExtra(Intent.EXTRA_STREAM);
+        }
+        if (u == null) return;
+        setIntent(new Intent());
+        if (busy) {
+            toast("正在忙，等一下再打开");
+            return;
+        }
+        openArchiveUri(u);
+    }
+
+    /** 先把文件复制到 App 缓存里，方便各种格式随机读取。 */
+    private void openArchiveUri(Uri uri) {
+        showWorking("正在读取…", false);
+        exec.execute(() -> {
+            File tmp = new File(getCacheDir(), "in_" + System.currentTimeMillis());
+            try {
+                String name = queryName(uri);
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     OutputStream out = new FileOutputStream(tmp)) {
+                    if (in == null) throw new Archives.FriendlyException("读不到这个文件");
+                    byte[] buf = new byte[64 * 1024];
+                    int r;
+                    while ((r = in.read(buf)) != -1) out.write(buf, 0, r);
+                }
+                ui.post(() -> {
+                    hideWorking();
+                    loadArchive(tmp, name, true);
+                });
+            } catch (Throwable t) {
+                tmp.delete();
+                ui.post(() -> {
+                    hideWorking();
+                    alert("打不开这个文件", describe(t));
+                });
+            }
+        });
+    }
+
+    private String queryName(Uri uri) {
+        String name = null;
+        if ("content".equals(uri.getScheme())) {
+            try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst() && !c.isNull(0)) name = c.getString(0);
+            } catch (Exception ignored) {
+            }
+        }
+        if (TextUtils.isEmpty(name)) name = uri.getLastPathSegment();
+        if (TextUtils.isEmpty(name)) name = "文件";
+        int slash = name.lastIndexOf('/');
+        if (slash >= 0) name = name.substring(slash + 1);
+        return Archives.cleanName(name);
+    }
+
+    private void loadArchive(File f, String name, boolean temp) {
+        if (!temp) {          // 点的是 part2 / .z01 / .002 这类中间分卷：换成第一卷
+            f = Archives.firstVolume(f);
+            name = f.getName();
+        }
+        closeArchive();
+        if (screen == Screen.ARCHIVE) showHome();
+        archFile = f;
+        archName = name;
+        archTemp = temp;
+        password = null;
+        listArchive();
+    }
+
+    private void closeArchive() {
+        if (archTemp && archFile != null) archFile.delete();
+        archFile = null;
+        archName = null;
+        items = null;
+        password = null;
+    }
+
+    private void listArchive() {
+        if (archFile == null) return;
+        showWorking("正在读取…", false);
+        final File f = archFile;
+        final String name = archName;
+        final char[] pw = password;
+        exec.execute(() -> {
+            try {
+                Archives.Kind k = Archives.detect(f, name);
+                if (k == Archives.Kind.UNKNOWN) {
+                    throw new Archives.FriendlyException("这不是能解开的压缩包。\n目前支持：zip、7z、rar、tar、gz、bz2、xz。");
+                }
+                List<Archives.Item> list;
+                try (Archives.Engine e = Archives.open(f, name, k, pw)) {
+                    list = e.list();
+                }
+                long tot = 0;
+                boolean unknown = false;
+                for (Archives.Item it : list) {
+                    if (it.dir) continue;
+                    if (it.size < 0) unknown = true;
+                    else tot += it.size;
+                }
+                final long total = unknown ? -1 : tot;
+                ui.post(() -> {
+                    hideWorking();
+                    if (f != archFile) return;
+                    archKind = k;
+                    items = list;
+                    totalBytes = total;
+                    showArchive();
+                });
+            } catch (Archives.NeedPasswordException ne) {
+                ui.post(() -> {
+                    hideWorking();
+                    askPassword(ne.wrong, this::listArchive, this::closeArchive);
+                });
+            } catch (Throwable t) {
+                ui.post(() -> {
+                    hideWorking();
+                    closeArchive();
+                    alert("打不开这个压缩包", splitAware(name, t));
+                });
+            }
+        });
+    }
+
+    // ================= 解压 =================
+
+    /** 解压到 outRoot 下面的一个新文件夹（Download/启封，或者压缩包所在的文件夹）。 */
+    static final long KEEP_FREE = 300L * 1024 * 1024;       // 至少给手机留 300 MB
+    static final long BOMB_MIN = 1024L * 1024 * 1024;       // 解压后超过 1 GB 才判断倍数
+    static final int BOMB_RATIO = 100;                      // 解压后是压缩包 100 倍以上算离谱
+
+    /** 压缩包大小（分卷的不好算，返回 -1 跳过倍数判断）。 */
+    private long packedSize() {
+        if (archFile == null || Archives.isSplitName(archName)) return -1;
+        return archFile.length();
+    }
+
+    /** 解压后是压缩包的多少倍；不好判断返回 0。 */
+    private long bombRatio() {
+        long packed = packedSize();
+        if (totalBytes < BOMB_MIN || packed <= 0) return 0;
+        long r = totalBytes / packed;
+        return r >= BOMB_RATIO ? r : 0;
+    }
+
+    private void startExtract(File outRoot) {
+        startExtract(outRoot, false);
+    }
+
+    /** sizeOk：用户已经看过「大小离谱」提醒并选择继续。 */
+    private void startExtract(File outRoot, boolean sizeOk) {
+        if (archFile == null || items == null) return;
+        if (Build.VERSION.SDK_INT <= 29
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            pendingAfterPermission = () -> startExtract(outRoot, sizeOk);
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_PERM);
+            return;
+        }
+        if (password == null) {
+            for (Archives.Item it : items) {
+                if (it.encrypted) {
+                    askPassword(false, () -> startExtract(outRoot, sizeOk), null);
+                    return;
+                }
+            }
+        }
+        outRoot.mkdirs();
+        if (!outRoot.isDirectory()) {
+            alert("没法保存", "建不了文件夹「" + outRoot.getName() + "」。");
+            return;
+        }
+        // 解压前看大小：空间不够直接拦下；大得离谱（压缩炸弹）先提醒
+        long free = outRoot.getUsableSpace();
+        if (totalBytes > 0 && free > 0 && totalBytes > free - KEEP_FREE) {
+            alert("手机空间不够", "解压后大约要 " + fmtSize(totalBytes) + "，手机只剩 " + fmtSize(free)
+                    + " 可用（还要给系统留一点）。\n\n先清理一些空间再解压。");
+            return;
+        }
+        long ratio = bombRatio();
+        if (ratio > 0 && !sizeOk) {
+            new AlertDialog.Builder(this)
+                    .setTitle("这个压缩包大小有点离谱")
+                    .setMessage("它只有 " + fmtSize(packedSize()) + "，解压后却有 " + fmtSize(totalBytes)
+                            + "，是原来的 " + ratio + " 倍。\n\n正常文件很少能压缩到这种程度，它可能是故意撑爆手机存储的「压缩炸弹」。"
+                            + "\n\n如果你确定来源可信，可以继续。解压中空间快满时，启封会自动停下。")
+                    .setPositiveButton("取消", null)
+                    .setNegativeButton("仍然解压", (d, w) -> startExtract(outRoot, true))
+                    .show();
+            return;
+        }
+        final File out = uniqueDir(outRoot, Archives.baseName(archName));
+        final File f = archFile;
+        final String name = archName;
+        final Archives.Kind k = archKind;
+        final char[] pw = password;
+        final long total = totalBytes;
+        cancel = false;
+        showWorking("正在解压…", true);
+        ovVerb = "已解出";
+        exec.execute(() -> {
+            final long[] done = {0};
+            final int[] count = {0};
+            final String[] cur = {""};
+            final long[] last = {0};
+            final long[] sinceCheck = {0};
+            final boolean[] lowSpace = {false};
+            Archives.Progress p = new Archives.Progress() {
+                @Override
+                public boolean cancelled() {
+                    return cancel || lowSpace[0];
+                }
+
+                @Override
+                public void onFile(String n) {
+                    cur[0] = n;
+                    count[0]++;
+                    tick();
+                }
+
+                @Override
+                public void onBytes(long n) {
+                    done[0] += n;
+                    sinceCheck[0] += n;
+                    if (sinceCheck[0] >= 32L * 1024 * 1024) {   // 每写 32 MB 看一眼剩余空间
+                        sinceCheck[0] = 0;
+                        long left = outRoot.getUsableSpace();
+                        if (left > 0 && left < KEEP_FREE) lowSpace[0] = true;
+                    }
+                    tick();
+                }
+
+                private void tick() {
+                    long now = SystemClock.uptimeMillis();
+                    if (now - last[0] < 80) return;
+                    last[0] = now;
+                    final long d = done[0];
+                    final int c = count[0];
+                    final String s = cur[0];
+                    ui.post(() -> updateWorking(d, total, c, s));
+                }
+            };
+            try {
+                if (!out.mkdirs() && !out.isDirectory()) {
+                    throw new Archives.FriendlyException("建不了文件夹：" + out.getName());
+                }
+                try (Archives.Engine e = Archives.open(f, name, k, pw)) {
+                    e.extract(out, p);
+                }
+                ui.post(() -> {
+                    hideWorking();
+                    toast("解压好了，共 " + count[0] + " 个文件");
+                    closeArchive();
+                    showResult(out);
+                });
+            } catch (Archives.NeedPasswordException ne) {
+                deleteRecursive(out);
+                ui.post(() -> {
+                    hideWorking();
+                    askPassword(ne.wrong, () -> startExtract(outRoot, sizeOk), null);
+                });
+            } catch (Throwable t) {
+                if (Archives.findCancel(t) != null) {
+                    deleteRecursive(out);
+                    final boolean low = lowSpace[0];
+                    final boolean lied = total > 0 && done[0] > total + total / 20;
+                    ui.post(() -> {
+                        hideWorking();
+                        if (low) {
+                            alert("空间快满了，已经停下", "手机剩余空间已经不到 " + fmtSize(KEEP_FREE)
+                                    + "。为了不把手机塞满，启封停止了解压，并删掉了已经解出来的部分，空间已经还给你。"
+                                    + (lied ? "\n\n实际解出来的比压缩包自己声称的还大，这个压缩包很可疑，建议删掉。" : ""));
+                        } else {
+                            toast("已取消");
+                        }
+                    });
+                    return;
+                }
+                final int got = count[0];
+                if (got <= 1) deleteRecursive(out);
+                ui.post(() -> {
+                    hideWorking();
+                    if (got > 1) {
+                        new AlertDialog.Builder(this)
+                                .setTitle("没能全部解压")
+                                .setMessage(describe(t) + "\n\n已经解出来的文件保留着。")
+                                .setPositiveButton("看看已解出的", (d, w) -> {
+                                    closeArchive();
+                                    showResult(out);
+                                })
+                                .setNegativeButton("好", null)
+                                .show();
+                    } else {
+                        alert("解压失败", splitAware(name, t));
+                    }
+                });
+            }
+        });
+    }
+
+    /** 解压完打开结果：还在当前位置里就留在当前位置，否则去「我的文件夹」。 */
+    private void showResult(File out) {
+        if (fmRoot != null && FileOps.isInside(out, fmRoot)) openInFiles(fmRoot, out, fmRootName);
+        else openInFiles(outputRoot(), out, "我的文件夹");
+    }
+
+    /** 分卷压缩包出错时，多半是分卷不全。 */
+    private static String splitAware(String name, Throwable t) {
+        if (!(t instanceof Archives.FriendlyException) && Archives.isSplitName(name) && Archives.findCancel(t) == null
+                && !Archives.isNoSpace(t)) {
+            return Archives.MISSING_PARTS;
+        }
+        return describe(t);
+    }
+
+    private void askPassword(boolean wrong, Runnable ok, Runnable onCancel) {
+        EditText et = field("输入密码", true);
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(px(22), px(8), px(22), 0);
+        wrap.addView(et);
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle(wrong ? "密码不对，再试一次" : "这个压缩包有密码")
+                .setView(wrap)
+                .setPositiveButton("确定", (di, w) -> {
+                    password = et.getText().toString().toCharArray();
+                    ok.run();
+                })
+                .setNegativeButton("取消", (di, w) -> {
+                    if (onCancel != null) onCancel.run();
+                })
+                .setOnCancelListener(di -> {
+                    if (onCancel != null) onCancel.run();
+                })
+                .create();
+        showWithKeyboard(d, et);
+    }
+
+    // ================= 三页 =================
+
+    private void showHome() {
+        screen = Screen.HOME;
+        if (pager.getParent() == null) setScreen(pager);
+        refreshHome();
+        refreshFiles();
+        refreshPlaces();
+    }
+
+    private void refreshHome() {
+        pageHome.removeAllViews();
+        pageHome.addView(buildHome(), new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void refreshPlaces() {
+        pagePlaces.removeAllViews();
+        pagePlaces.addView(buildPlaces(), new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void refreshFiles() {
+        saveScroll();   // 记住滚动位置，刷新或返回上一级时回到原处
+        pageFiles.removeAllViews();
+        pageFiles.addView(buildFiles(), new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void saveScroll() {
+        if (fmList != null && fmListDir != null && fmList.getChildCount() > 0) {
+            fmScroll.put(fmListDir.getAbsolutePath(), new int[]{fmList.getFirstVisiblePosition(), fmList.getChildAt(0).getTop()});
+        }
+    }
+
+    /** 在后台读文件夹；之前读过的先立刻显示旧内容，读完有变化再更新。 */
+    private void loadDir(FrameLayout box) {
+        final int gen = ++fmGen;
+        final File dir = fmDir;
+        final String key = dir.getAbsolutePath();
+        final List<Entry> cached = fmCache.get(key);
+        if (cached != null) {
+            fillList(box, cached);
+        } else {
+            ui.postDelayed(() -> {   // 读得慢才转圈，读得快就不闪
+                if (gen != fmGen || box.getChildCount() > 0) return;
+                ProgressBar pb = new ProgressBar(this);
+                pb.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
+                box.addView(pb, new FrameLayout.LayoutParams(px(34), px(34), Gravity.CENTER));
+            }, 150);
+        }
+        listExec.execute(() -> {
+            List<Entry> l = listDir(dir);
+            long sig = signature(l);
+            ui.post(() -> {
+                Long old = fmCacheSig.get(key);
+                if (l != null) {
+                    fmCache.put(key, l);
+                    fmCacheSig.put(key, sig);
+                }
+                if (gen != fmGen || !dir.equals(fmDir)) return;
+                if (cached == null || old == null || old != sig) fillList(box, l);
+            });
+        });
+    }
+
+    private static long signature(List<Entry> l) {
+        if (l == null) return -1;
+        long h = l.size();
+        for (Entry e : l) h = h * 31 + e.name.hashCode() * 17L + e.time * 7 + e.size;
+        return h;
+    }
+
+    /** 在文件管理页打开某个位置的某个文件夹，并滑过去。 */
+    private void openInFiles(File rootDir, File dir, String rootName) {
+        fmRoot = rootDir;
+        fmDir = dir;
+        fmRootName = rootName;
+        searching = false;
+        selecting = false;
+        selected.clear();
+        query = "";
+        showHome();
+        pager.goTo(0, true);
+    }
+
+    // ================= 页面：首页 =================
+
+    private View buildHome() {
+        LinearLayout col = vertical();
+        col.setPadding(px(20), px(18), px(20), px(34));
+
+        // 顶部：图标 + 名字
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        // 和桌面图标同一张图：底图 + 立体纸盒，裁成圆角方块
+        ImageView logo = new ImageView(this) {
+            @Override
+            protected void onSizeChanged(int w, int h, int ow, int oh) {
+                super.onSizeChanged(w, h, ow, oh);
+                // 桌面图标只显示中间 72/108 的区域，这里同样放大裁切
+                Drawable d = getDrawable();
+                if (d == null || w == 0) return;
+                float s = w / (d.getIntrinsicWidth() * 72f / 108f);
+                android.graphics.Matrix m = new android.graphics.Matrix();
+                m.setScale(s, s);
+                m.postTranslate(-d.getIntrinsicWidth() * 18f / 108f * s, -d.getIntrinsicHeight() * 18f / 108f * s);
+                setImageMatrix(m);
+            }
+        };
+        logo.setImageDrawable(new LayerDrawable(new Drawable[]{
+                getDrawable(R.drawable.ic_launcher_background),
+                getDrawable(R.drawable.ic_launcher_foreground)}));
+        logo.setScaleType(ImageView.ScaleType.MATRIX);
+        logo.setBackground(round(ACCENT, 15, 0));
+        logo.setClipToOutline(true);
+        logo.setElevation(px(4));
+        head.addView(logo, new LinearLayout.LayoutParams(px(60), px(60)));
+        LinearLayout names = vertical();
+        names.addView(serif("启封", 32, INK));
+        names.addView(text("压缩包，一点就开", 14, MUTED));
+        head.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+        ((LinearLayout.LayoutParams) names.getLayoutParams()).leftMargin = px(14);
+        homeKe = Mascot.home(this, dp, this::toast);
+        if (homeKe != null) {
+            Mascot.setPaused(homeKe, pager.current() != 1);
+            head.addView(homeKe);
+        }
+        col.addView(head);
+
+        // 选择压缩包：带暖色的玻璃卡片，图标、标题、说明都居中
+        LinearLayout big = vertical();
+        big.setGravity(Gravity.CENTER);
+        big.setPadding(px(16), px(18), px(16), px(18));
+        big.setBackground(ripple(new GlassDrawable(px(24), Math.max(1f, dp), 0x4DD97757, 0x1AD97757), 0x22FFFFFF));
+        big.setClickable(true);
+        ImageView plus = icon(R.drawable.ic_plus, ON_ACCENT, 50);
+        plus.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        plus.setPadding(px(13), px(13), px(13), px(13));
+        GradientDrawable dot = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xFFE8906F, ACCENT});
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setStroke(Math.max(1, px(0.8f)), 0x40FFFFFF);
+        plus.setBackground(dot);
+        plus.setElevation(px(6));
+        big.addView(plus);
+        TextView bt = text("选择压缩包", 20, INK);
+        bt.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        bt.setGravity(Gravity.CENTER);
+        big.addView(bt, margins(-1, -2, 0, 12, 0, 0));
+        TextView bs = text("从手机文件里挑一个", 13, 0xCCF0EEE6);
+        bs.setGravity(Gravity.CENTER);
+        big.addView(bs, margins(-1, -2, 0, 3, 0, 0));
+        big.setOnClickListener(v -> pickFile());
+        pressable(big);
+        col.addView(big, margins(-1, -2, 0, 20, 0, 0));
+
+        // 两个入口：也可以左右滑
+        LinearLayout tiles = new LinearLayout(this);
+        tiles.addView(tile(R.drawable.ic_folder, "文件管理", "‹ 右滑也能进", () -> pager.goTo(0, true)),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        View gap = new View(this);
+        tiles.addView(gap, new LinearLayout.LayoutParams(px(10), 1));
+        tiles.addView(tile(R.drawable.ic_phone, "位置", "左滑也能进 ›", () -> pager.goTo(2, true)),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        col.addView(tiles, margins(-1, -2, 0, 12, 0, 0));
+
+        TextView hint = text("支持 zip、7z、rar、tar、gz、bz2、xz。在微信、QQ 里收到压缩包，点「用其他应用打开」→ 选「启封」也能直接解压。", 12.5f, MUTED);
+        hint.setLineSpacing(px(3), 1f);
+        col.addView(hint, margins(-1, -2, 2, 12, 2, 0));
+
+        LinearLayout sh = new LinearLayout(this);
+        sh.setGravity(Gravity.BOTTOM);
+        sh.addView(serif("已解压", 18, INK));
+        TextView path = text("Download/启封", 12, MUTED);
+        path.setGravity(Gravity.END);
+        sh.addView(path, new LinearLayout.LayoutParams(0, -2, 1));
+        col.addView(sh, margins(-1, -2, 0, 22, 0, 10));
+
+        List<File> dirs = listOutputDirs();
+        if (dirs.isEmpty()) {
+            TextView empty = text("还没有解压过东西。\n解压出来的文件都放在手机的 Download/启封 文件夹里。", 13, MUTED);
+            empty.setGravity(Gravity.CENTER);
+            empty.setLineSpacing(px(4), 1f);
+            empty.setPadding(px(16), px(24), px(16), px(24));
+            empty.setBackground(glass(16));
+            col.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            List<Row> rows = new ArrayList<>();
+            for (File d : dirs) {
+                rows.add(new Row("📁", d.getName(), fmtDate(d.lastModified()), childCount(d) + " 项", d));
+            }
+            ListView lv = list(rows,
+                    r -> openInFiles(outputRoot(), (File) r.tag, "我的文件夹"),
+                    r -> confirmDelete(Collections.singletonList((File) r.tag), this::showHome));
+            FrameLayout holder = new FrameLayout(this);
+            holder.addView(lv, new FrameLayout.LayoutParams(-1, -2));
+            col.addView(holder, new LinearLayout.LayoutParams(-1, 0, 1));
+        }
+        return col;
+    }
+
+    private View tile(int icon, String title, String sub, Runnable click) {
+        LinearLayout t = new LinearLayout(this);
+        t.setGravity(Gravity.CENTER_VERTICAL);
+        t.setPadding(px(12), px(12), px(10), px(12));
+        t.setBackground(ripple(glass(16), 0x1AFFFFFF));
+        t.setClickable(true);
+        t.setOnClickListener(v -> click.run());
+        pressable(t);
+        t.addView(badge(icon, icon == R.drawable.ic_folder ? ACCENT : 0xFF5E7FD6, 34));
+        LinearLayout c = vertical();
+        TextView tt = text(title, 15, INK);
+        tt.setTypeface(Typeface.DEFAULT_BOLD);
+        c.addView(tt);
+        c.addView(text(sub, 11.5f, MUTED));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+        lp.leftMargin = px(10);
+        t.addView(c, lp);
+        return t;
+    }
+
+    // ================= 页面：位置 =================
+
+    @SuppressWarnings("deprecation")
+    private View buildPlaces() {
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        LinearLayout col = vertical();
+        col.setPadding(px(16), px(6), px(16), px(40));
+        sv.addView(col);
+
+        TextView small = text("浏览", 15, MUTED);
+        small.setGravity(Gravity.CENTER_VERTICAL);
+        col.addView(small, new LinearLayout.LayoutParams(-1, px(44)));
+        col.addView(largeTitle("位置"));
+        col.addView(text("选一个地方打开，可以解压、压缩、整理文件", 13, MUTED), margins(-1, -2, 0, 2, 0, 18));
+
+        File ext = Environment.getExternalStorageDirectory();
+        File out = outputRoot();
+        File dcim = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM);
+        File dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+
+        col.addView(sectionLabel("位置"));
+        LinearLayout group = vertical();
+        group.setBackground(glass(14));
+        group.setClipToOutline(true);
+        group.addView(placeRow(R.drawable.ic_folder, ACCENT, "我的文件夹", "Download/启封 · 解压出来的都在这",
+                null, () -> openInFiles(out, out, "我的文件夹")));
+        group.addView(divider(58));
+        group.addView(placeRow(R.drawable.ic_image, 0xFF3FA79B, "相册", "相机拍的照片和视频",
+                null, () -> openPlace(dcim, "相册")));
+        group.addView(divider(58));
+        group.addView(placeRow(R.drawable.ic_download, 0xFF4F82E0, "下载", "浏览器、App 下载的文件",
+                null, () -> openPlace(dl, "下载")));
+        group.addView(divider(58));
+        String cap = "";
+        float used = -1;
+        try {
+            StatFs fs = new StatFs(ext.getAbsolutePath());
+            long total = fs.getTotalBytes(), free = fs.getAvailableBytes();
+            cap = "已用 " + fmtSize(total - free) + "，共 " + fmtSize(total);
+            used = total > 0 ? (float) (total - free) / total : -1;
+        } catch (Exception ignored) {
+        }
+        group.addView(placeRow(R.drawable.ic_phone, 0xFF77746D, "手机内部存储", cap,
+                used >= 0 ? used : null, () -> openPlace(ext, "内部存储")));
+        col.addView(group);
+
+        LinearLayout g2 = vertical();
+        g2.setBackground(glass(14));
+        g2.setClipToOutline(true);
+        int tn = trash.list().size();
+        g2.addView(placeRow(R.drawable.ic_trash, 0xFF8A877F, "最近删除",
+                tn == 0 ? "删掉的东西会在这里放 30 天" : tn + " 项 · 30 天后自动彻底删除", null, this::showTrash));
+        col.addView(g2, margins(-1, -2, 0, 14, 0, 0));
+
+        if (!hasAllFiles()) {
+            col.addView(permissionCard(), margins(-1, -2, 0, 18, 0, 0));
+        }
+
+        TextView foot = text("🔒 启封不联网，文件只在你的手机上处理", 12, MUTED);
+        foot.setGravity(Gravity.CENTER);
+        col.addView(foot, margins(-1, -2, 0, 22, 0, 0));
+        return sv;
+    }
+
+    private void openPlace(File dir, String name) {
+        if (!hasAllFiles()) {
+            askAllFiles();
+            return;
+        }
+        openInFiles(dir, dir, name);
+    }
+
+    private View placeRow(int icon, int color, String title, String sub, Float used, Runnable click) {
+        LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(px(14), px(11), px(12), px(11));
+        r.setMinimumHeight(px(62));
+        r.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), 0x14FFFFFF));
+        r.setClickable(true);
+        r.setOnClickListener(v -> click.run());
+        r.addView(badge(icon, color, 32));
+        LinearLayout c = vertical();
+        c.addView(text(title, 16, INK));
+        if (!TextUtils.isEmpty(sub)) c.addView(text(sub, 12, MUTED), margins(-1, -2, 0, 1, 0, 0));
+        if (used != null) {
+            // 容量条
+            LinearLayout bar = new LinearLayout(this);
+            bar.setBackground(round(0x24FFFFFF, 2, 0));
+            bar.setClipToOutline(true);
+            View fill = new View(this);
+            fill.setBackground(round(ACCENT, 2, 0));
+            float u = Math.max(0.02f, Math.min(1f, used));
+            bar.addView(fill, new LinearLayout.LayoutParams(0, -1, u));
+            bar.addView(new View(this), new LinearLayout.LayoutParams(0, -1, 1f - u + 0.0001f));
+            c.addView(bar, margins(-1, px(4), 0, 7, 8, 0));
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+        lp.leftMargin = px(12);
+        r.addView(c, lp);
+        r.addView(icon(R.drawable.ic_chevron_right, 0x66F0EEE6, 18));
+        return r;
+    }
+
+    private View permissionCard() {
+        LinearLayout card = vertical();
+        card.setBackground(glass(14));
+        card.setPadding(px(16), px(14), px(16), px(14));
+        TextView t = text("还没开启「所有文件访问权限」", 15, INK);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(t);
+        TextView s = text("开启后才能打开「下载」「相册」「内部存储」。启封没有联网权限，文件不会离开手机。", 12.5f, MUTED);
+        s.setLineSpacing(px(2), 1f);
+        card.addView(s, margins(-1, -2, 0, 4, 0, 0));
+        TextView b = button("去开启", true);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        b.setOnClickListener(v -> requestAllFiles());
+        card.addView(b, margins(-1, px(42), 0, 12, 0, 0));
+        return card;
+    }
+
+    // ================= 页面：文件管理 =================
+
+    static final class Entry {
+        final File f;
+        final String name, ext;
+        final boolean dir;
+        final long size, time;
+
+        Entry(File f, boolean dir, long size, long time) {
+            this.f = f;
+            this.name = f.getName();
+            this.dir = dir;
+            this.size = size;
+            this.time = time;
+            int dot = name.lastIndexOf('.');
+            this.ext = !dir && dot > 0 ? name.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
+        }
+    }
+
+    /** 列出文件夹（隐藏 . 开头的文件）。读不了返回 null。 */
+    private static List<Entry> listDir(File dir) {
+        File[] fs = dir.listFiles();
+        if (fs == null) return null;
+        List<Entry> out = new ArrayList<>(fs.length);
+        for (File f : fs) {
+            if (f.getName().startsWith(".")) continue;
+            try {
+                BasicFileAttributes a = Files.readAttributes(f.toPath(), BasicFileAttributes.class);
+                out.add(new Entry(f, a.isDirectory(), a.size(), a.lastModifiedTime().toMillis()));
+            } catch (Exception e) {
+                out.add(new Entry(f, f.isDirectory(), f.length(), f.lastModified()));
+            }
+        }
+        return out;
+    }
+
+    private Comparator<Entry> sorter() {
+        Collator coll = Collator.getInstance(Locale.CHINA);
+        Comparator<Entry> byName = (a, b) -> coll.compare(a.name, b.name);
+        Comparator<Entry> dirsFirst = (a, b) -> Boolean.compare(b.dir, a.dir);
+        switch (sortMode) {
+            case 1: return dirsFirst.thenComparing(byName);
+            case 2: return (a, b) -> Long.compare(b.time, a.time);
+            case 3: return dirsFirst.thenComparing((a, b) -> a.ext.compareTo(b.ext)).thenComparing(byName);
+            case 4: return dirsFirst.thenComparing((a, b) -> a.dir ? coll.compare(a.name, b.name) : Long.compare(b.size, a.size));
+            default: return dirsFirst.thenComparing((a, b) -> Long.compare(b.time, a.time));
+        }
+    }
+
+    private void applyFilterSort() {
+        fmShown.clear();
+        String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        for (Entry e : fmAll) {
+            if (q.isEmpty() || e.name.toLowerCase(Locale.ROOT).contains(q)) fmShown.add(e);
+        }
+        fmShown.sort(sorter());
+        if (fmAdapter != null) fmAdapter.notifyDataSetChanged();
+    }
+
+    private View buildFiles() {
+        File out = outputRoot();
+        if (fmRoot == null) {
+            fmRoot = out;
+            fmDir = out;
+            fmRootName = "我的文件夹";
+        }
+        if (fmRoot.equals(out) && !out.exists()) out.mkdirs();
+        if (fmDir == null || !fmDir.isDirectory() || !FileOps.isInside(fmDir, fmRoot)) fmDir = fmRoot;
+        boolean atRoot = fmDir.equals(fmRoot);
+        selected.removeIf(f -> !f.exists());
+
+        FrameLayout page = new FrameLayout(this);
+        LinearLayout col = vertical();
+        col.setPadding(px(16), px(6), px(16), 0);
+        page.addView(col, new FrameLayout.LayoutParams(-1, -1));
+
+        // 顶部导航
+        LinearLayout nav = new LinearLayout(this);
+        nav.setGravity(Gravity.CENTER_VERTICAL);
+        if (selecting) {
+            nav.addView(navText("全选", false, v -> {
+                if (selected.size() == fmShown.size()) selected.clear();
+                else for (Entry e : fmShown) selected.add(e.f);
+                fmAdapter.notifyDataSetChanged();
+                updateSelectionUi();
+            }));
+            nav.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+            nav.addView(navText("完成", true, v -> exitSelecting()));
+        } else {
+            if (atRoot) {
+                nav.addView(text("压缩管理", 15, MUTED));
+            } else {
+                File parent = fmDir.getParentFile();
+                String pn = parent == null || parent.equals(fmRoot) ? fmRootName : parent.getName();
+                LinearLayout back = new LinearLayout(this);
+                back.setGravity(Gravity.CENTER_VERTICAL);
+                back.setPadding(0, px(6), px(10), px(6));
+                back.addView(icon(R.drawable.ic_chevron_left, ACCENT, 22));
+                TextView bt = text(pn, 16, ACCENT);
+                bt.setSingleLine(true);
+                bt.setEllipsize(TextUtils.TruncateAt.END);
+                bt.setMaxWidth(px(170));
+                back.addView(bt);
+                back.setClickable(true);
+                back.setOnClickListener(v -> handleBack());
+                nav.addView(back);
+            }
+            nav.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+            nav.addView(iconButton(R.drawable.ic_search, v -> {
+                searching = !searching;
+                query = "";
+                refreshFiles();
+            }));
+            nav.addView(iconButton(R.drawable.ic_rename, v -> {
+                selecting = true;
+                selected.clear();
+                refreshFiles();
+            }));
+        }
+        col.addView(nav, new LinearLayout.LayoutParams(-1, px(44)));
+
+        fmTitle = largeTitle(atRoot ? fmRootName : fmDir.getName());
+        fmTitle.setSingleLine(true);
+        fmTitle.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        col.addView(fmTitle);
+        TextView path = text(displayPath(fmDir), 12.5f, MUTED);
+        path.setSingleLine(true);
+        path.setEllipsize(TextUtils.TruncateAt.START);
+        col.addView(path, margins(-1, -2, 0, 2, 0, 0));
+
+        if (searching) col.addView(searchField(), margins(-1, px(40), 0, 12, 0, 0));
+
+        // 排序：苹果风格的分段按钮
+        fmSegments = new LinearLayout(this);
+        fmSegments.setBackground(round(0x1AFFFFFF, 10, 0));
+        fmSegments.setPadding(px(2), px(2), px(2), px(2));
+        for (int i = 0; i < SORTS.length; i++) {
+            final int m = i;
+            TextView s = text(SORTS[i], 13, MUTED);
+            s.setGravity(Gravity.CENTER);
+            s.setClickable(true);
+            s.setOnClickListener(v -> {
+                sortMode = m;
+                updateSegments();
+                applyFilterSort();
+                if (fmList != null) fmList.setSelection(0);
+            });
+            fmSegments.addView(s, new LinearLayout.LayoutParams(0, -1, 1));
+        }
+        updateSegments();
+        col.addView(fmSegments, margins(-1, px(34), 0, 12, 0, 10));
+
+        if (!hasAllFiles() && !fmRoot.equals(out)) {
+            TextView warn = text("还没开启「所有文件访问权限」，这里可能看不全。点这里去开启 ›", 12.5f, ACCENT);
+            warn.setPadding(px(12), px(9), px(12), px(9));
+            warn.setBackground(ripple(round(0x1FD97757, 10, 0), 0x22FFFFFF));
+            warn.setClickable(true);
+            warn.setOnClickListener(v -> askAllFiles());
+            col.addView(warn, margins(-1, -2, 0, 0, 0, 10));
+        }
+
+        FrameLayout listBox = new FrameLayout(this);
+        col.addView(listBox, margins(-1, 0, 0, 0, 0, selecting ? 96 : 34, 1));
+        fmList = null;
+        fmAdapter = null;
+        fmListDir = null;
+        fmAll.clear();
+        fmShown.clear();
+
+        if (selecting) {
+            page.addView(selectionBar(), bottomLp(-1, -2, 16, 36));
+            updateSelectionUi();
+        } else {
+            View fab = fab();
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(px(56), px(56), Gravity.BOTTOM | Gravity.END);
+            lp.rightMargin = px(22);
+            lp.bottomMargin = px(44);
+            page.addView(fab, lp);
+        }
+        loadDir(listBox);
+        return page;
+    }
+
+    private void fillList(FrameLayout box, List<Entry> list) {
+        int[] sc;
+        if (fmList != null && fmList.getParent() == box && fmList.getChildCount() > 0) {
+            sc = new int[]{fmList.getFirstVisiblePosition(), fmList.getChildAt(0).getTop()};
+        } else {
+            sc = fmScroll.get(fmDir.getAbsolutePath());
+        }
+        box.removeAllViews();
+        fmAll.clear();
+        if (list != null) fmAll.addAll(list);
+        fmListDir = fmDir;
+        if (list == null || list.isEmpty()) {
+            fmList = null;
+            fmAdapter = null;
+            fmShown.clear();
+            LinearLayout empty = vertical();
+            empty.setGravity(Gravity.CENTER);
+            empty.addView(icon(R.drawable.ic_folder, 0x55F0EEE6, 54));
+            TextView et = text(list == null ? "这个文件夹打不开\n（系统不让访问，或者没有权限）" : "空文件夹\n点右下角 ＋ 可以新建或导入", 14, MUTED);
+            et.setGravity(Gravity.CENTER);
+            et.setLineSpacing(px(3), 1f);
+            empty.addView(et, margins(-2, -2, 0, 10, 0, 0));
+            box.addView(empty, new FrameLayout.LayoutParams(-1, -1));
+        } else {
+            fmAdapter = new FileAdapter();
+            applyFilterSort();
+            fmList = new ListView(this);
+            fmList.setAdapter(fmAdapter);
+            fmList.setDivider(null);
+            fmList.setSelector(new ColorDrawable(Color.TRANSPARENT));
+            fmList.setBackground(glass(14));
+            fmList.setClipToOutline(true);
+            fmList.setVerticalScrollBarEnabled(false);
+            fmList.setFastScrollEnabled(fmShown.size() > 80);
+            fmList.setOnItemClickListener((p, v, pos, id) -> onEntryTap(fmShown.get(pos)));
+            fmList.setOnItemLongClickListener((p, v, pos, id) -> {
+                if (!selecting) {
+                    selecting = true;
+                    selected.clear();
+                    selected.add(fmShown.get(pos).f);
+                    refreshFiles();
+                }
+                return true;
+            });
+            box.addView(fmList, new FrameLayout.LayoutParams(-1, -2));
+            if (sc != null) fmList.setSelectionFromTop(sc[0], sc[1]);
+        }
+        updateSelectionUi();
+    }
+
+    private FrameLayout.LayoutParams bottomLp(int w, int h, int side, int bottom) {
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h, Gravity.BOTTOM);
+        lp.leftMargin = lp.rightMargin = px(side);
+        lp.bottomMargin = px(bottom);
+        return lp;
+    }
+
+    private void updateSegments() {
+        if (fmSegments == null) return;
+        for (int i = 0; i < fmSegments.getChildCount(); i++) {
+            TextView s = (TextView) fmSegments.getChildAt(i);
+            boolean on = i == sortMode;
+            s.setTextColor(on ? INK : MUTED);
+            s.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            s.setBackground(on ? round(0x3DFFFFFF, 8, 0) : null);
+        }
+    }
+
+    private View searchField() {
+        LinearLayout box = new LinearLayout(this);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout cap = new LinearLayout(this);
+        cap.setGravity(Gravity.CENTER_VERTICAL);
+        cap.setBackground(round(0x1FFFFFFF, 10, 0));
+        cap.setPadding(px(10), 0, px(8), 0);
+        cap.addView(icon(R.drawable.ic_search, MUTED, 18));
+        EditText et = new EditText(this);
+        et.setBackground(null);
+        et.setHint("搜索这个文件夹");
+        et.setHintTextColor(0x88F0EEE6);
+        et.setTextColor(INK);
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        et.setSingleLine(true);
+        et.setPadding(px(8), 0, 0, 0);
+        et.setText(query);
+        et.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                query = s.toString();
+                applyFilterSort();
+            }
+        });
+        cap.addView(et, new LinearLayout.LayoutParams(0, -1, 1));
+        box.addView(cap, new LinearLayout.LayoutParams(0, -1, 1));
+        TextView cancelBtn = navText("取消", false, v -> {
+            searching = false;
+            query = "";
+            hideKeyboard();
+            refreshFiles();
+        });
+        cancelBtn.setPadding(px(12), 0, px(2), 0);
+        box.addView(cancelBtn, new LinearLayout.LayoutParams(-2, -1));
+        et.requestFocus();
+        ui.postDelayed(() -> {
+            InputMethodManager im = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (im != null) im.showSoftInput(et, 0);
+        }, 150);
+        return box;
+    }
+
+    private void onEntryTap(Entry e) {
+        if (selecting) {
+            if (!selected.remove(e.f)) selected.add(e.f);
+            fmAdapter.notifyDataSetChanged();
+            updateSelectionUi();
+            return;
+        }
+        if (e.dir) {
+            saveScroll();
+            fmScroll.remove(e.f.getAbsolutePath());   // 进新文件夹从顶上开始
+            fmDir = e.f;
+            searching = false;
+            query = "";
+            hideKeyboard();
+            refreshFiles();
+        } else if (Archives.isArchiveName(e.name)) {
+            loadArchive(e.f, e.name, false);
+        } else {
+            openExternal(e.f);
+        }
+    }
+
+    private void exitSelecting() {
+        selecting = false;
+        selected.clear();
+        refreshFiles();
+    }
+
+    private void updateSelectionUi() {
+        if (!selecting) return;
+        if (fmTitle != null) fmTitle.setText(selected.isEmpty() ? "选择项目" : "已选 " + selected.size() + " 项");
+        if (fmBar != null) {
+            boolean any = !selected.isEmpty();
+            for (int i = 0; i < fmBar.getChildCount(); i++) {
+                View b = fmBar.getChildAt(i);
+                b.setEnabled(any);
+                b.setAlpha(any ? 1f : 0.35f);
+            }
+        }
+    }
+
+    private View selectionBar() {
+        fmBar = new LinearLayout(this);
+        fmBar.setBackground(round(MENU, 18, 0x24FFFFFF));
+        fmBar.setElevation(px(10));
+        fmBar.setPadding(px(4), px(6), px(4), px(6));
+        fmBar.addView(barButton(R.drawable.ic_compress, "压缩", INK, () -> compressDialog(new ArrayList<>(selected))), new LinearLayout.LayoutParams(0, -2, 1));
+        fmBar.addView(barButton(R.drawable.ic_copy, "复制", INK, () -> setClip(new ArrayList<>(selected), false)), new LinearLayout.LayoutParams(0, -2, 1));
+        fmBar.addView(barButton(R.drawable.ic_cut, "剪切", INK, () -> setClip(new ArrayList<>(selected), true)), new LinearLayout.LayoutParams(0, -2, 1));
+        fmBar.addView(barButton(R.drawable.ic_share, "分享", INK, () -> share(new ArrayList<>(selected))), new LinearLayout.LayoutParams(0, -2, 1));
+        fmBar.addView(barButton(R.drawable.ic_trash, "删除", RED, () -> confirmDelete(new ArrayList<>(selected), this::exitSelecting)), new LinearLayout.LayoutParams(0, -2, 1));
+        return fmBar;
+    }
+
+    private View barButton(int icon, String label, int color, Runnable click) {
+        LinearLayout b = vertical();
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(0, px(6), 0, px(4));
+        GradientDrawable shape = round(Color.TRANSPARENT, 12, 0);
+        b.setBackground(ripple(shape, 0x1AFFFFFF));
+        b.setClickable(true);
+        b.setOnClickListener(v -> click.run());
+        b.addView(icon(icon, color, 22));
+        TextView t = text(label, 11, color);
+        b.addView(t, margins(-2, -2, 0, 3, 0, 0));
+        return b;
+    }
+
+    private final class FileAdapter extends BaseAdapter {
+        @Override
+        public int getCount() {
+            return fmShown.size();
+        }
+
+        @Override
+        public Object getItem(int i) {
+            return fmShown.get(i);
+        }
+
+        @Override
+        public long getItemId(int i) {
+            return i;
+        }
+
+        @Override
+        public View getView(int i, View v, ViewGroup parent) {
+            if (v == null) v = makeFileRow();
+            FileHolder h = (FileHolder) v.getTag();
+            Entry e = fmShown.get(i);
+            h.entry = e;
+            bindIcon(h, e);
+            h.name.setText(e.name);
+            h.meta.setText(e.dir ? fmtDate(e.time) : fmtSize(e.size) + " · " + fmtDate(e.time));
+            h.check.setVisibility(selecting ? View.VISIBLE : View.GONE);
+            h.more.setVisibility(selecting ? View.GONE : View.VISIBLE);
+            if (selecting) {
+                boolean on = selected.contains(e.f);
+                GradientDrawable c = new GradientDrawable();
+                c.setShape(GradientDrawable.OVAL);
+                c.setColor(on ? ACCENT : Color.TRANSPARENT);
+                c.setStroke(px(1.5f), on ? ACCENT : 0x66F0EEE6);
+                h.check.setBackground(c);
+                h.check.setText(on ? "✓" : "");
+            }
+            h.line.setVisibility(i == fmShown.size() - 1 ? View.INVISIBLE : View.VISIBLE);
+            return v;
+        }
+    }
+
+    private static final class FileHolder {
+        TextView check, name, meta;
+        ImageView icon, more;
+        View line;
+        Entry entry;
+        String thumbKey;
+    }
+
+    static boolean isImageExt(String e) {
+        switch (e) {
+            case "jpg": case "jpeg": case "png": case "webp": case "gif": case "bmp": case "heic": case "heif":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    static boolean isVideoExt(String e) {
+        switch (e) {
+            case "mp4": case "mov": case "3gp": case "mkv": case "webm": case "avi": case "m4v":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** 图片、视频显示缩略图（后台生成、有缓存），其他显示文件图标。 */
+    private void bindIcon(FileHolder h, Entry e) {
+        boolean media = !e.dir && (isImageExt(e.ext) || isVideoExt(e.ext));
+        String key = media ? e.f.getAbsolutePath() + "|" + e.time + "|" + e.size : null;
+        if (h.thumbKey != null && !h.thumbKey.equals(key)) thumbWanted.remove(h.thumbKey);
+        h.thumbKey = key;
+        Bitmap b = key == null ? null : thumbs.get(key);
+        if (b != null) {
+            showThumb(h.icon, b);
+            return;
+        }
+        h.icon.setImageDrawable(e.dir ? FileIcon.folder() : FileIcon.forName(e.name));
+        h.icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        h.icon.setBackground(null);
+        h.icon.setClipToOutline(false);
+        if (key == null || thumbFailed.contains(key)) return;
+        thumbWanted.put(key, Boolean.TRUE);
+        if (!thumbPending.add(key)) return;
+        final File f = e.f;
+        final boolean video = isVideoExt(e.ext);
+        final int size = px(80);
+        thumbExec.execute(() -> {
+            boolean wanted = thumbWanted.containsKey(key);   // 已经滑过去的就不做了，省电
+            Bitmap bm = wanted ? makeThumb(f, video, size) : null;
+            ui.post(() -> {
+                thumbPending.remove(key);
+                if (!wanted) return;
+                if (bm == null) {
+                    thumbFailed.add(key);
+                    return;
+                }
+                thumbs.put(key, bm);
+                if (key.equals(h.thumbKey)) showThumb(h.icon, bm);
+            });
+        });
+    }
+
+    private void showThumb(ImageView v, Bitmap b) {
+        v.setImageBitmap(b);
+        v.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        v.setBackground(round(0x22FFFFFF, 8, 0));
+        v.setClipToOutline(true);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Bitmap makeThumb(File f, boolean video, int size) {
+        try {
+            Bitmap b;
+            if (Build.VERSION.SDK_INT >= 29) {
+                Size s = new Size(size, size);
+                b = video ? ThumbnailUtils.createVideoThumbnail(f, s, null) : ThumbnailUtils.createImageThumbnail(f, s, null);
+            } else if (video) {
+                b = ThumbnailUtils.createVideoThumbnail(f.getAbsolutePath(), MediaStore.Images.Thumbnails.MINI_KIND);
+            } else {
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+                if (o.outWidth <= 0 || o.outHeight <= 0) return null;
+                int ss = 1;
+                while (o.outWidth / (ss * 2) >= size && o.outHeight / (ss * 2) >= size) ss *= 2;
+                BitmapFactory.Options o2 = new BitmapFactory.Options();
+                o2.inSampleSize = ss;
+                b = BitmapFactory.decodeFile(f.getAbsolutePath(), o2);
+            }
+            if (b == null) return null;
+            int m = Math.min(b.getWidth(), b.getHeight());
+            if (m > size * 3 / 2) {   // 缩小一点再放进缓存，省内存
+                float k = size / (float) m;
+                Bitmap sm = Bitmap.createScaledBitmap(b, Math.max(1, Math.round(b.getWidth() * k)), Math.max(1, Math.round(b.getHeight() * k)), true);
+                if (sm != b) b.recycle();
+                b = sm;
+            }
+            return b;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private View makeFileRow() {
+        LinearLayout outer = vertical();
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(px(12), px(9), px(4), px(9));
+        row.setMinimumHeight(px(62));
+        FileHolder h = new FileHolder();
+        h.check = text("", 13, ON_ACCENT);
+        h.check.setGravity(Gravity.CENTER);
+        h.check.setTypeface(Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(px(22), px(22));
+        clp.rightMargin = px(10);
+        row.addView(h.check, clp);
+        h.icon = new ImageView(this);
+        row.addView(h.icon, new LinearLayout.LayoutParams(px(40), px(40)));
+        LinearLayout mid = vertical();
+        h.name = text("", 15.5f, INK);
+        h.name.setSingleLine(true);
+        h.name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        h.meta = text("", 12, MUTED);
+        h.meta.setSingleLine(true);
+        mid.addView(h.name);
+        mid.addView(h.meta, margins(-1, -2, 0, 2, 0, 0));
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, -2, 1);
+        mlp.leftMargin = px(12);
+        row.addView(mid, mlp);
+        h.more = icon(R.drawable.ic_more, MUTED, 20);
+        h.more.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        h.more.setPadding(px(12), px(12), px(12), px(12));
+        GradientDrawable oval = new GradientDrawable();
+        oval.setShape(GradientDrawable.OVAL);
+        oval.setColor(Color.TRANSPARENT);
+        h.more.setBackground(ripple(oval, 0x22FFFFFF));
+        h.more.setClickable(true);
+        h.more.setFocusable(false);
+        h.more.setOnClickListener(v -> {
+            if (h.entry != null) entryMenu(v, h.entry);
+        });
+        row.addView(h.more, new LinearLayout.LayoutParams(px(44), px(44)));
+        outer.addView(row);
+        h.line = new View(this);
+        h.line.setBackgroundColor(LINE);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, Math.max(1, px(0.6f)));
+        llp.leftMargin = px(64);
+        outer.addView(h.line, llp);
+        outer.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), 0x14FFFFFF));
+        outer.setTag(h);
+        return outer;
+    }
+
+    // ================= ⋮ 菜单和 ＋ 菜单 =================
+
+    static final class Item {
+        final String label;
+        final int icon;
+        final Runnable action;
+        boolean danger, gap, enabled = true;
+
+        Item(String label, int icon, Runnable action) {
+            this.label = label;
+            this.icon = icon;
+            this.action = action;
+        }
+    }
+
+    private void entryMenu(View anchor, Entry e) {
+        List<File> one = Collections.singletonList(e.f);
+        List<Item> m = new ArrayList<>();
+        if (!e.dir && Archives.isArchiveName(e.name)) {
+            m.add(new Item("解压", R.drawable.ic_unzip, () -> loadArchive(e.f, e.name, false)));
+        }
+        m.add(new Item("压缩", R.drawable.ic_compress, () -> compressDialog(one)));
+        m.add(new Item("重命名", R.drawable.ic_rename, () -> renameDialog(e.f)));
+        m.add(new Item("复制", R.drawable.ic_copy, () -> setClip(one, false)));
+        m.add(new Item("剪切", R.drawable.ic_cut, () -> setClip(one, true)));
+        m.add(new Item("属性", R.drawable.ic_info, () -> showProps(e.f)));
+        m.add(new Item("分享", R.drawable.ic_share, () -> share(one)));
+        Item del = new Item("删除", R.drawable.ic_trash, () -> confirmDelete(one, this::refreshFiles));
+        del.danger = true;
+        del.gap = true;
+        m.add(del);
+        showMenu(anchor, e.name, m);
+    }
+
+    private ViewGroup decor() {
+        return (ViewGroup) getWindow().getDecorView();
+    }
+
+    private FrameLayout newLayer(int dim) {
+        closeMenuNow();
+        FrameLayout layer = new FrameLayout(this);
+        layer.setBackgroundColor(dim);
+        layer.setClickable(true);
+        layer.setOnClickListener(v -> closeMenu());
+        layer.setAlpha(0f);
+        decor().addView(layer, new FrameLayout.LayoutParams(-1, -1));
+        layer.animate().alpha(1f).setDuration(160).start();
+        menuLayer = layer;
+        return layer;
+    }
+
+    /** 苹果风格的弹出菜单：文字在左、图标在右，从按钮处弹出。 */
+    private void showMenu(View anchor, String title, List<Item> items) {
+        FrameLayout layer = newLayer(0x66000000);
+        LinearLayout card = vertical();
+        card.setBackground(round(MENU, 14, 0x1FFFFFFF));
+        card.setElevation(px(18));
+        card.setClipToOutline(true);
+        card.setClickable(true);
+        if (title != null) {
+            TextView t = text(title, 12, MUTED);
+            t.setSingleLine(true);
+            t.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(px(16), px(10), px(16), px(10));
+            card.addView(t);
+            card.addView(divider(0));
+        }
+        for (int i = 0; i < items.size(); i++) {
+            Item it = items.get(i);
+            if (i > 0) {
+                if (it.gap) {
+                    View g = new View(this);
+                    g.setBackgroundColor(0x40000000);
+                    card.addView(g, new LinearLayout.LayoutParams(-1, px(7)));
+                } else {
+                    card.addView(divider(0));
+                }
+            }
+            card.addView(menuRow(it));
+        }
+        int w = px(236);
+        card.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int h = card.getMeasuredHeight();
+        int[] loc = new int[2];
+        anchor.getLocationInWindow(loc);
+        int dw = decor().getWidth(), dh = decor().getHeight();
+        int x = Math.max(px(12), Math.min(dw - w - px(12), loc[0] + anchor.getWidth() - w));
+        int below = loc[1] + anchor.getHeight();
+        boolean down = below + h + px(40) < dh;
+        int y = down ? below : Math.max(px(40), loc[1] - h);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, -2, Gravity.TOP | Gravity.START);
+        lp.leftMargin = x;
+        lp.topMargin = y;
+        layer.addView(card, lp);
+        card.setPivotX(w - px(20));
+        card.setPivotY(down ? 0 : h);
+        card.setScaleX(0.6f);
+        card.setScaleY(0.6f);
+        card.setAlpha(0f);
+        card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(240)
+                .setInterpolator(new OvershootInterpolator(0.9f)).start();
+    }
+
+    private View menuRow(Item it) {
+        LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(px(16), 0, px(14), 0);
+        r.setMinimumHeight(px(46));
+        r.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), 0x1FFFFFFF));
+        int color = it.danger ? RED : INK;
+        TextView t = text(it.label, 16, color);
+        r.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        r.addView(icon(it.icon, color, 20));
+        r.setClickable(it.enabled);
+        r.setAlpha(it.enabled ? 1f : 0.35f);
+        r.setOnClickListener(v -> {
+            closeMenuNow();
+            it.action.run();
+        });
+        return r;
+    }
+
+    private View fab() {
+        ImageView f = icon(R.drawable.ic_plus, ON_ACCENT, 26);
+        f.setScaleType(ImageView.ScaleType.CENTER);
+        GradientDrawable oval = new GradientDrawable();
+        oval.setShape(GradientDrawable.OVAL);
+        oval.setColor(ACCENT);
+        f.setBackground(ripple(oval, 0x33FFFFFF));
+        f.setElevation(px(8));
+        f.setClickable(true);
+        f.setContentDescription("新建");
+        f.setOnClickListener(this::openFabMenu);
+        return f;
+    }
+
+    /** ＋ 展开：粘贴、文件夹、文件、相机、相册。 */
+    private void openFabMenu(View fab) {
+        FrameLayout layer = newLayer(0x8C000000);
+        int[] loc = new int[2];
+        fab.getLocationInWindow(loc);
+        int dw = decor().getWidth(), dh = decor().getHeight();
+
+        List<Item> items = new ArrayList<>();
+        Item paste = new Item(clip.isEmpty() ? "粘贴" : "粘贴（" + clip.size() + " 项）", R.drawable.ic_paste, this::paste);
+        paste.enabled = !clip.isEmpty();
+        items.add(paste);
+        items.add(new Item("文件夹", R.drawable.ic_folder_add, this::newFolderDialog));
+        items.add(new Item("文件", R.drawable.ic_file_add, this::importFiles));
+        items.add(new Item("相机", R.drawable.ic_camera, this::takePhoto));
+        items.add(new Item("相册", R.drawable.ic_image, this::importPhotos));
+
+        LinearLayout colm = vertical();
+        colm.setGravity(Gravity.END);
+        for (int i = 0; i < items.size(); i++) {
+            Item it = items.get(i);
+            LinearLayout r = new LinearLayout(this);
+            r.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+            TextView label = text(it.label, 15, INK);
+            label.setPadding(px(14), px(8), px(14), px(8));
+            label.setBackground(round(MENU, 12, 0x1FFFFFFF));
+            label.setElevation(px(4));
+            r.addView(label);
+            ImageView ic = icon(it.icon, INK, 22);
+            ic.setScaleType(ImageView.ScaleType.CENTER);
+            GradientDrawable o = new GradientDrawable();
+            o.setShape(GradientDrawable.OVAL);
+            o.setColor(0xFF3A3936);
+            o.setStroke(Math.max(1, px(0.8f)), 0x24FFFFFF);
+            ic.setBackground(o);
+            ic.setElevation(px(4));
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(px(48), px(48));
+            ilp.leftMargin = px(12);
+            ilp.rightMargin = px(4);
+            r.addView(ic, ilp);
+            r.setAlpha(it.enabled ? 1f : 0.4f);
+            if (it.enabled) {
+                r.setClickable(true);
+                r.setOnClickListener(v -> {
+                    closeMenuNow();
+                    it.action.run();
+                });
+            } else {
+                r.setClickable(true);
+                r.setOnClickListener(v -> toast("先在 ⋮ 菜单里点「复制」或「剪切」"));
+            }
+            colm.addView(r, margins(-2, -2, 0, 0, 0, 12));
+            // 依次弹出
+            r.setTranslationY(px(24));
+            r.setScaleX(0.8f);
+            r.setScaleY(0.8f);
+            r.setPivotX(px(200));
+            r.animate().translationY(0).scaleX(1f).scaleY(1f).setStartDelay(30L * (items.size() - 1 - i))
+                    .setDuration(260).setInterpolator(new OvershootInterpolator(1.2f)).start();
+        }
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
+        clp.rightMargin = dw - (loc[0] + fab.getWidth());
+        clp.bottomMargin = dh - loc[1] + px(8);
+        layer.addView(colm, clp);
+
+        // 同一个位置放一个 × 按钮（+ 转 45°）
+        ImageView close = icon(R.drawable.ic_plus, ON_ACCENT, 26);
+        close.setScaleType(ImageView.ScaleType.CENTER);
+        GradientDrawable oval = new GradientDrawable();
+        oval.setShape(GradientDrawable.OVAL);
+        oval.setColor(ACCENT);
+        close.setBackground(oval);
+        close.setElevation(px(8));
+        close.setClickable(true);
+        close.setOnClickListener(v -> closeMenu());
+        FrameLayout.LayoutParams xlp = new FrameLayout.LayoutParams(fab.getWidth(), fab.getHeight(), Gravity.TOP | Gravity.START);
+        xlp.leftMargin = loc[0];
+        xlp.topMargin = loc[1];
+        layer.addView(close, xlp);
+        close.animate().rotation(45f).setDuration(220).setInterpolator(new OvershootInterpolator(1.5f)).start();
+    }
+
+    private void closeMenu() {
+        FrameLayout l = menuLayer;
+        if (l == null) return;
+        menuLayer = null;
+        l.setClickable(false);
+        l.animate().alpha(0f).setDuration(130).withEndAction(() -> decor().removeView(l)).start();
+    }
+
+    private void closeMenuNow() {
+        if (menuLayer != null) decor().removeView(menuLayer);
+        menuLayer = null;
+    }
+
+    // ================= 文件操作 =================
+
+    interface Op {
+        void run(Archives.Progress p) throws Exception;
+    }
+
+    /** 在后台做一件事，显示进度，可以取消。 */
+    private void runOp(String title, String verb, String failTitle, Op op, Runnable done) {
+        cancel = false;
+        opTotal = -1;
+        showWorking(title, true);
+        ovVerb = verb;
+        exec.execute(() -> {
+            final long[] doneB = {0};
+            final int[] count = {0};
+            final String[] cur = {""};
+            final long[] last = {0};
+            Archives.Progress p = new Archives.Progress() {
+                @Override
+                public boolean cancelled() {
+                    return cancel;
+                }
+
+                @Override
+                public void onFile(String n) {
+                    cur[0] = n;
+                    count[0]++;
+                    tick();
+                }
+
+                @Override
+                public void onBytes(long n) {
+                    doneB[0] += n;
+                    tick();
+                }
+
+                private void tick() {
+                    long now = SystemClock.uptimeMillis();
+                    if (now - last[0] < 80) return;
+                    last[0] = now;
+                    final long d = doneB[0];
+                    final int c = count[0];
+                    final String s = cur[0];
+                    final long tot = opTotal;
+                    ui.post(() -> updateWorking(d, tot, c, s));
+                }
+            };
+            try {
+                op.run(p);
+                ui.post(() -> {
+                    hideWorking();
+                    done.run();
+                });
+            } catch (Throwable t) {
+                boolean c = Archives.findCancel(t) != null;
+                ui.post(() -> {
+                    hideWorking();
+                    if (c) toast("已取消");
+                    else alert(failTitle, describeOp(t));
+                    refreshFiles();
+                });
+            }
+        });
+    }
+
+    private void setClip(List<File> files, boolean cut) {
+        clip.clear();
+        clip.addAll(files);
+        clipCut = cut;
+        if (selecting) exitSelecting();
+        toast((cut ? "已剪切 " : "已复制 ") + files.size() + " 项，到要放的文件夹点 ＋ → 粘贴");
+    }
+
+    private void paste() {
+        clip.removeIf(f -> !f.exists());
+        if (clip.isEmpty()) {
+            toast("要粘贴的文件已经不在了");
+            return;
+        }
+        final File dst = fmDir;
+        final List<File> src = new ArrayList<>(clip);
+        final boolean cut = clipCut;
+        for (File f : src) {
+            if (f.isDirectory() && FileOps.isInside(dst, f)) {
+                alert("不能这样粘贴", "不能把文件夹「" + f.getName() + "」放进它自己里面。");
+                return;
+            }
+        }
+        runOp(cut ? "正在移动…" : "正在复制…", "已处理", cut ? "移动失败" : "复制失败", p -> {
+            long t = 0;
+            for (File f : src) t += FileOps.measure(f)[0];
+            opTotal = t;
+            for (File f : src) {
+                File parent = f.getParentFile();
+                if (cut && parent != null && FileOps.isInside(parent, dst) && FileOps.isInside(dst, parent)) continue;  // 原地剪切粘贴：不用动
+                File r = cut ? FileOps.move(f, dst, p) : FileOps.copy(f, dst, p);
+                scan(r);
+            }
+        }, () -> {
+            if (cut) clip.clear();
+            toast(cut ? "移动好了" : "复制好了");
+            refreshFiles();
+        });
+    }
+
+    private void compressDialog(List<File> src) {
+        if (src.isEmpty()) return;
+        File first = src.get(0);
+        File dir = first.getParentFile() != null ? first.getParentFile() : fmDir;
+        String base = src.size() == 1 ? (first.isDirectory() ? first.getName() : Archives.baseName(first.getName()))
+                : (dir.equals(fmRoot) ? fmRootName : dir.getName());
+        LinearLayout box = vertical();
+        box.setPadding(px(22), px(6), px(22), 0);
+        EditText name = field("压缩包名字", false);
+        name.setText(base + ".zip");
+        name.setSelection(0, base.length());
+        box.addView(name);
+        EditText pw = field("密码（不填就不加密）", true);
+        box.addView(pw, margins(-1, -2, 0, 6, 0, 0));
+        TextView note = text("会压缩成 zip，电脑和手机都能打开。设了密码就用 AES-256 加密，WinRAR、7-Zip 都能解。", 12, MUTED);
+        note.setLineSpacing(px(2), 1f);
+        box.addView(note, margins(-1, -2, 4, 8, 4, 0));
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle(src.size() == 1 ? "压缩「" + first.getName() + "」" : "压缩 " + src.size() + " 项")
+                .setView(box)
+                .setPositiveButton("压缩", (di, w) -> {
+                    String n = Archives.cleanName(name.getText().toString().trim());
+                    if (n.isEmpty() || n.equals("_")) n = base;
+                    if (!n.toLowerCase(Locale.ROOT).endsWith(".zip")) n += ".zip";
+                    final File out = FileOps.unique(dir, n);
+                    final char[] pass = pw.getText().length() > 0 ? pw.getText().toString().toCharArray() : null;
+                    runOp("正在压缩…", "已压缩", "压缩失败", p -> {
+                        long t = 0;
+                        for (File f : src) t += FileOps.measure(f)[0];
+                        opTotal = t;
+                        FileOps.zip(src, out, pass, p);
+                        scan(out);
+                    }, () -> {
+                        toast("压缩好了：" + out.getName());
+                        if (selecting) exitSelecting();
+                        else refreshFiles();
+                    });
+                })
+                .setNegativeButton("取消", null)
+                .create();
+        showWithKeyboard(d, name);
+    }
+
+    private void renameDialog(File f) {
+        EditText et = field("新名字", false);
+        String n = f.getName();
+        et.setText(n);
+        int dot = f.isDirectory() ? -1 : n.lastIndexOf('.');
+        et.setSelection(0, dot > 0 ? dot : n.length());
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(px(22), px(8), px(22), 0);
+        wrap.addView(et);
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("重命名")
+                .setView(wrap)
+                .setPositiveButton("好", (di, w) -> {
+                    String nn = et.getText().toString().trim();
+                    if (nn.isEmpty() || nn.equals(n)) return;
+                    if (nn.contains("/") || nn.equals(".") || nn.equals("..")) {
+                        toast("名字里不能有 /");
+                        return;
+                    }
+                    File dst = new File(f.getParentFile(), nn);
+                    if (dst.exists()) {
+                        toast("这里已经有叫「" + nn + "」的了");
+                        return;
+                    }
+                    if (f.renameTo(dst)) {
+                        if (clip.remove(f)) clip.add(dst);
+                        scan(dst);
+                        refreshFiles();
+                    } else {
+                        toast(hasAllFiles() ? "改名失败" : "改名失败，可能需要开启所有文件访问权限");
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .create();
+        showWithKeyboard(d, et);
+    }
+
+    private void newFolderDialog() {
+        EditText et = field("文件夹名字", false);
+        String def = FileOps.unique(fmDir, "新建文件夹").getName();
+        et.setText(def);
+        et.selectAll();
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(px(22), px(8), px(22), 0);
+        wrap.addView(et);
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("新建文件夹")
+                .setView(wrap)
+                .setPositiveButton("新建", (di, w) -> {
+                    String nn = Archives.cleanName(et.getText().toString().trim());
+                    if (nn.isEmpty() || nn.equals("_")) nn = def;
+                    File dst = new File(fmDir, nn);
+                    if (dst.exists()) {
+                        toast("这里已经有叫「" + nn + "」的了");
+                    } else if (!dst.mkdirs()) {
+                        toast(hasAllFiles() ? "建不了文件夹" : "建不了文件夹，可能需要开启所有文件访问权限");
+                    }
+                    refreshFiles();
+                })
+                .setNegativeButton("取消", null)
+                .create();
+        showWithKeyboard(d, et);
+    }
+
+    /** 从手机里挑文件，复制到当前文件夹。 */
+    private void importFiles() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try {
+            startActivityForResult(i, REQ_IMPORT);
+        } catch (ActivityNotFoundException e) {
+            toast("手机上找不到文件选择器");
+        }
+    }
+
+    /** 从相册挑照片/视频，复制到当前文件夹。 */
+    private void importPhotos() {
+        Intent i;
+        if (Build.VERSION.SDK_INT >= 33) {
+            i = new Intent(MediaStore.ACTION_PICK_IMAGES);
+            i.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, Math.min(100, MediaStore.getPickImagesMaxLimit()));
+        } else {
+            i = new Intent(Intent.ACTION_GET_CONTENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"});
+            i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+        try {
+            startActivityForResult(i, REQ_IMPORT);
+        } catch (ActivityNotFoundException e) {
+            toast("手机上找不到相册");
+        }
+    }
+
+    private void importUris(List<Uri> uris) {
+        final File dst = fmDir;
+        runOp("正在导入…", "已导入", "导入失败", p -> {
+            for (Uri u : uris) {
+                if (p.cancelled()) throw new Archives.CancelledException();
+                File out = FileOps.unique(dst, queryName(u));
+                p.onFile(out.getName());
+                try (InputStream in = getContentResolver().openInputStream(u)) {
+                    if (in == null) throw new IOException("读不到文件");
+                    Archives.writeTo(in, out, p);
+                } catch (Exception e) {
+                    out.delete();
+                    throw e;
+                }
+                scan(out);
+            }
+        }, () -> {
+            toast("导入了 " + uris.size() + " 个文件");
+            refreshFiles();
+        });
+    }
+
+    /** 用系统相机拍照，照片直接存进当前文件夹（不需要相机权限）。 */
+    private void takePhoto() {
+        String n = "IMG_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(new Date()) + ".jpg";
+        File f = FileOps.unique(fmDir, n);
+        try {
+            Uri u = uriFor(f);
+            Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            i.putExtra(MediaStore.EXTRA_OUTPUT, u);
+            i.setClipData(ClipData.newRawUri("", u));
+            i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            cameraFile = f;
+            startActivityForResult(i, REQ_CAMERA);
+        } catch (ActivityNotFoundException e) {
+            cameraFile = null;
+            toast("手机上找不到相机");
+        } catch (Exception e) {
+            cameraFile = null;
+            toast("打不开相机：" + e.getMessage());
+        }
+    }
+
+    private void showProps(File f) {
+        showWorking("正在计算…", false);
+        exec.execute(() -> {
+            long[] m = FileOps.measure(f);
+            ui.post(() -> {
+                hideWorking();
+                StringBuilder s = new StringBuilder();
+                s.append("类型：").append(typeOf(f)).append('\n');
+                s.append("位置：").append(displayPath(f.getParentFile() != null ? f.getParentFile() : f)).append('\n');
+                s.append("大小：").append(fmtSize(m[0]));
+                if (m[0] >= 1024) s.append("（").append(String.format(Locale.ROOT, "%,d", m[0])).append(" 字节）");
+                s.append('\n');
+                if (f.isDirectory()) s.append("包含：").append(m[1]).append(" 个文件，").append(m[2]).append(" 个文件夹\n");
+                s.append("修改时间：").append(new SimpleDateFormat("yyyy年M月d日 HH:mm", Locale.CHINA).format(new Date(f.lastModified())));
+                alert(f.getName(), s.toString());
+            });
+        });
+    }
+
+    private static String typeOf(File f) {
+        if (f.isDirectory()) return "文件夹";
+        String n = f.getName();
+        int dot = n.lastIndexOf('.');
+        if (dot <= 0) return "文件";
+        String e = n.substring(dot + 1).toUpperCase(Locale.ROOT);
+        return Archives.isArchiveName(n) ? "压缩包（" + e + "）" : e + " 文件";
+    }
+
+    private void share(List<File> files) {
+        for (File f : files) {
+            if (f.isDirectory()) {
+                toast("文件夹不能直接分享，可以先压缩再分享");
+                return;
+            }
+        }
+        if (files.size() == 1) {
+            shareFile(files.get(0));
+            return;
+        }
+        try {
+            ArrayList<Uri> uris = new ArrayList<>();
+            for (File f : files) uris.add(uriFor(f));
+            Intent i = new Intent(Intent.ACTION_SEND_MULTIPLE);
+            i.setType("*/*");
+            i.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(i, "分享到"));
+        } catch (Exception e) {
+            toast("分享失败：" + e.getMessage());
+        }
+    }
+
+    /** 删除：先放进「最近删除」，30 天内能恢复。 */
+    private void confirmDelete(List<File> files, Runnable after) {
+        if (files.isEmpty()) return;
+        String what = files.size() == 1 ? "「" + files.get(0).getName() + "」" : files.size() + " 项";
+        boolean hard = false;
+        for (File f : files) if (trash.cannotHold(f)) hard = true;
+        final boolean permanent = hard;
+        new AlertDialog.Builder(this)
+                .setTitle("删除" + what + "？")
+                .setMessage(permanent
+                        ? "里面包含「最近删除」本身，所以会直接彻底删除，找不回来。"
+                        : "会先放进「最近删除」，30 天内可以恢复。\n（在「位置」页最下面）")
+                .setPositiveButton(permanent ? "彻底删除" : "删除", (d, w) -> {
+                    showWorking("正在删除…", false);
+                    exec.execute(() -> {
+                        List<String> gone = new ArrayList<>();
+                        for (File f : files) collect(f, gone, 0);
+                        long now = System.currentTimeMillis();
+                        for (File f : files) {
+                            try {
+                                if (trash.cannotHold(f)) FileOps.deleteRecursive(f);
+                                else trash.put(f, now, NOOP);
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        // 让相册等 App 也知道这些文件不在了
+                        if (!gone.isEmpty()) MediaScannerConnection.scanFile(getApplicationContext(), gone.toArray(new String[0]), null, null);
+                        ui.post(() -> {
+                            hideWorking();
+                            clip.removeIf(f -> !f.exists());
+                            boolean left = false;
+                            for (File f : files) if (f.exists()) left = true;
+                            if (left) toast("有些没删掉（可能没有权限）");
+                            else if (!permanent) toast("已移到「最近删除」");
+                            after.run();
+                        });
+                    });
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    // ================= 页面：最近删除 =================
+
+    private void showTrash() {
+        screen = Screen.TRASH;
+        closeMenuNow();
+        LinearLayout col = vertical();
+        LinearLayout bar = (LinearLayout) topBar("最近删除", "30 天后自动彻底删除");
+        col.addView(bar);
+        List<Trash.Item> list = trash.list();
+        if (!list.isEmpty()) {
+            bar.addView(navText("全部清空", false, v -> new AlertDialog.Builder(this)
+                    .setTitle("彻底删除全部 " + list.size() + " 项？")
+                    .setMessage("彻底删除后就找不回来了。")
+                    .setPositiveButton("彻底删除", (d, w) -> {
+                        showWorking("正在清空…", false);
+                        exec.execute(() -> {
+                            for (Trash.Item it : list) trash.purge(it);
+                            ui.post(() -> {
+                                hideWorking();
+                                showTrash();
+                            });
+                        });
+                    })
+                    .setNegativeButton("取消", null)
+                    .show()));
+        }
+        if (list.isEmpty()) {
+            LinearLayout empty = vertical();
+            empty.setGravity(Gravity.CENTER);
+            empty.addView(icon(R.drawable.ic_trash, 0x55F0EEE6, 52));
+            TextView et = text("这里是空的\n删掉的东西会在这里放 30 天，可以随时恢复", 14, MUTED);
+            et.setGravity(Gravity.CENTER);
+            et.setLineSpacing(px(3), 1f);
+            empty.addView(et, margins(-2, -2, 0, 10, 0, 0));
+            col.addView(empty, new LinearLayout.LayoutParams(-1, 0, 1));
+            setScreen(col);
+            return;
+        }
+        long now = System.currentTimeMillis();
+        ListView lv = new ListView(this);
+        lv.setAdapter(new BaseAdapter() {
+            @Override
+            public int getCount() {
+                return list.size();
+            }
+
+            @Override
+            public Object getItem(int i) {
+                return list.get(i);
+            }
+
+            @Override
+            public long getItemId(int i) {
+                return i;
+            }
+
+            @Override
+            public View getView(int i, View v, ViewGroup parent) {
+                if (v == null) v = makeFileRow();
+                FileHolder h = (FileHolder) v.getTag();
+                Trash.Item it = list.get(i);
+                h.entry = null;
+                h.icon.setImageDrawable(it.file.isDirectory() ? FileIcon.folder() : FileIcon.forName(it.file.getName()));
+                h.name.setText(it.file.getName());
+                File from = new File(it.origin).getParentFile();
+                h.meta.setText("剩 " + it.daysLeft(now) + " 天 · 来自 " + (from == null ? "" : displayPath(from)));
+                h.meta.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                h.check.setVisibility(View.GONE);
+                h.more.setVisibility(View.VISIBLE);
+                h.more.setOnClickListener(x -> trashMenu(x, it));
+                h.line.setVisibility(i == list.size() - 1 ? View.INVISIBLE : View.VISIBLE);
+                return v;
+            }
+        });
+        lv.setDivider(null);
+        lv.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        lv.setBackground(glass(14));
+        lv.setClipToOutline(true);
+        lv.setOnItemClickListener((p, v, pos, id) -> trashMenu(((FileHolder) v.getTag()).more, list.get(pos)));
+        FrameLayout box = new FrameLayout(this);
+        box.addView(lv, new FrameLayout.LayoutParams(-1, -2));
+        col.addView(box, margins(-1, 0, 16, 4, 16, 16, 1));
+        setScreen(col);
+    }
+
+    private void trashMenu(View anchor, Trash.Item it) {
+        List<Item> m = new ArrayList<>();
+        m.add(new Item("恢复", R.drawable.ic_unzip, () -> {
+            showWorking("正在恢复…", false);
+            exec.execute(() -> {
+                try {
+                    File back = trash.restore(it, NOOP);
+                    ui.post(() -> {
+                        hideWorking();
+                        scan(back);
+                        toast("已恢复到「" + displayPath(back.getParentFile()) + "」");
+                        showTrash();
+                    });
+                } catch (Exception e) {
+                    ui.post(() -> {
+                        hideWorking();
+                        alert("恢复失败", describeOp(e));
+                    });
+                }
+            });
+        }));
+        Item del = new Item("彻底删除", R.drawable.ic_trash, () -> new AlertDialog.Builder(this)
+                .setTitle("彻底删除「" + it.file.getName() + "」？")
+                .setMessage("彻底删除后就找不回来了。")
+                .setPositiveButton("彻底删除", (d, w) -> {
+                    trash.purge(it);
+                    showTrash();
+                })
+                .setNegativeButton("取消", null)
+                .show());
+        del.danger = true;
+        del.gap = true;
+        m.add(del);
+        showMenu(anchor, it.file.getName(), m);
+    }
+
+    /** 让相册等 App 马上看到新文件。 */
+    private void scan(File f) {
+        if (f == null) return;
+        List<String> paths = new ArrayList<>();
+        collect(f, paths, 0);
+        if (!paths.isEmpty()) MediaScannerConnection.scanFile(getApplicationContext(), paths.toArray(new String[0]), null, null);
+    }
+
+    private static void collect(File f, List<String> out, int depth) {
+        if (depth > 16 || out.size() > 500) return;
+        if (f.isDirectory()) {
+            File[] k = f.listFiles();
+            if (k != null) for (File c : k) collect(c, out, depth + 1);
+        } else {
+            out.add(f.getAbsolutePath());
+        }
+    }
+
+    // ================= 页面：压缩包内容 =================
+
+    private void showArchive() {
+        screen = Screen.ARCHIVE;
+        closeMenuNow();
+        LinearLayout col = vertical();
+        col.addView(topBar(archName, null));
+
+        int files = 0;
+        boolean enc = false;
+        List<Row> rows = new ArrayList<>();
+        for (Archives.Item it : items) {
+            if (it.encrypted) enc = true;
+            if (it.dir) continue;
+            files++;
+            String p = it.path.replace('\\', '/');
+            while (p.endsWith("/")) p = p.substring(0, p.length() - 1);
+            int slash = p.lastIndexOf('/');
+            String fname = slash >= 0 ? p.substring(slash + 1) : p;
+            String parent = slash >= 0 ? p.substring(0, slash) : "";
+            rows.add(new Row(iconFor(fname, false), fname, parent, it.size >= 0 ? fmtSize(it.size) : "", null));
+        }
+        if (password != null) enc = true;
+        StringBuilder meta = new StringBuilder(Archives.label(archKind));
+        meta.append(" · ").append(files).append(" 个文件");
+        if (totalBytes > 0) meta.append(" · 解压后约 ").append(fmtSize(totalBytes));
+        if (enc) meta.append(" · 🔒 有密码");
+        TextView m = text(meta.toString(), 13, MUTED);
+        col.addView(m, margins(-1, -2, 20, 0, 20, 10));
+        String warn = null;
+        long freeDl = outputRoot().getParentFile() != null ? outputRoot().getParentFile().getUsableSpace() : 0;
+        if (totalBytes > 0 && freeDl > 0 && totalBytes > freeDl - KEEP_FREE) {
+            warn = "⚠ 手机空间不够：解压后要 " + fmtSize(totalBytes) + "，只剩 " + fmtSize(freeDl);
+        } else if (bombRatio() > 0) {
+            warn = "⚠ 解压后是压缩包的 " + bombRatio() + " 倍，大小有点离谱，可能是「压缩炸弹」";
+        }
+        if (warn != null) {
+            TextView w = text(warn, 13, RED);
+            w.setPadding(px(12), px(8), px(12), px(8));
+            w.setBackground(round(0x1FFF6B5E, 10, 0));
+            col.addView(w, margins(-1, -2, 16, 0, 16, 10));
+        }
+
+        if (rows.isEmpty()) {
+            TextView empty = text("压缩包里是空的", 14, MUTED);
+            empty.setGravity(Gravity.CENTER);
+            col.addView(empty, new LinearLayout.LayoutParams(-1, 0, 1));
+        } else {
+            ListView lv = list(rows, null, null);
+            col.addView(lv, margins(-1, 0, 16, 0, 16, 0, 1));
+        }
+
+        // 从文件管理里打开的压缩包：可以直接解压到它所在的文件夹
+        File here = !archTemp && archFile != null ? archFile.getParentFile() : null;
+        if (here != null && !here.equals(outputRoot())) {
+            TextView where = text("当前文件夹：" + displayPath(here), 12, MUTED);
+            where.setSingleLine(true);
+            where.setEllipsize(TextUtils.TruncateAt.START);
+            col.addView(where, margins(-1, -2, 20, 10, 20, 0));
+            TextView goHere = button("解压到当前文件夹", true);
+            goHere.setOnClickListener(v -> startExtract(here));
+            col.addView(goHere, margins(-1, px(54), 16, 8, 16, 0));
+            TextView goDl = button("解压到 Download/启封", false);
+            goDl.setOnClickListener(v -> startExtract(outputRoot()));
+            col.addView(goDl, margins(-1, px(48), 16, 10, 16, 12));
+        } else {
+            TextView go = button("解压到 Download/启封", true);
+            go.setOnClickListener(v -> startExtract(outputRoot()));
+            col.addView(go, margins(-1, px(54), 16, 12, 16, 12));
+        }
+        setScreen(col);
+    }
+
+    private Uri uriFor(File f) {
+        return FileProvider.getUriForFile(this, getPackageName() + ".files", f);
+    }
+
+    private static String mimeOf(File f) {
+        String n = f.getName();
+        int dot = n.lastIndexOf('.');
+        String mime = null;
+        if (dot >= 0) mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(n.substring(dot + 1).toLowerCase(Locale.ROOT));
+        return mime == null ? "*/*" : mime;
+    }
+
+    private void openExternal(File f) {
+        if (f.getName().toLowerCase(Locale.ROOT).endsWith(".apk")) {
+            installApk(f);
+            return;
+        }
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uriFor(f), mimeOf(f));
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(i);
+        } catch (ActivityNotFoundException e) {
+            toast("手机上没有能打开这种文件的应用");
+        } catch (Exception e) {
+            toast("打不开：" + e.getMessage());
+        }
+    }
+
+    /** 交给系统安装器（安装前系统还会再问你一次）。 */
+    private void installApk(File f) {
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("允许启封安装应用")
+                    .setMessage("要在启封里点安装包直接安装，需要在系统设置里打开「允许安装未知应用」。\n\n打开后回来再点一次「" + f.getName() + "」就行。只安装你信得过的安装包。")
+                    .setPositiveButton("去设置", (d, w) -> {
+                        try {
+                            startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + getPackageName())));
+                        } catch (Exception e) {
+                            toast("请在系统设置 → 应用 → 启封里打开「安装未知应用」");
+                        }
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uriFor(f), "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(i);
+        } catch (Exception e) {
+            toast("打不开系统安装器：" + e.getMessage());
+        }
+    }
+
+    private void shareFile(File f) {
+        try {
+            Intent i = new Intent(Intent.ACTION_SEND);
+            i.setType(mimeOf(f));
+            i.putExtra(Intent.EXTRA_STREAM, uriFor(f));
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(i, "分享到"));
+        } catch (Exception e) {
+            toast("分享失败：" + e.getMessage());
+        }
+    }
+
+    // ================= 进度遮罩 =================
+
+    private void showWorking(String title, boolean cancellable) {
+        hideWorking();
+        closeMenuNow();
+        hideKeyboard();
+        busy = true;
+        overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(0x99000000);
+        overlay.setClickable(true);
+        LinearLayout card = vertical();
+        card.setBackground(round(SHEET, 20, 0x24FFFFFF));
+        card.setPadding(px(22), px(20), px(22), px(18));
+        card.setElevation(px(8));
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.addView(serif(title, 18, INK), new LinearLayout.LayoutParams(0, -2, 1));
+        View ke = Mascot.working(this, dp);
+        if (ke != null) titleRow.addView(ke);
+        card.addView(titleRow);
+
+        ovBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        ovBar.setIndeterminate(true);
+        ovBar.setMax(1000);
+        ovBar.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        ovBar.setProgressBackgroundTintList(ColorStateList.valueOf(0x33FFFFFF));
+        ovBar.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
+        card.addView(ovBar, margins(-1, -2, 0, 14, 0, 0));
+
+        ovPercent = text("", 13, INK);
+        card.addView(ovPercent, margins(-1, -2, 0, 6, 0, 0));
+        ovDetail = text("", 12, MUTED);
+        ovDetail.setSingleLine(true);
+        ovDetail.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        card.addView(ovDetail, margins(-1, -2, 0, 2, 0, 0));
+
+        if (cancellable) {
+            ovCancel = button("取消", false);
+            ovCancel.setOnClickListener(v -> {
+                cancel = true;
+                ovCancel.setText("正在取消…");
+                ovCancel.setEnabled(false);
+            });
+            card.addView(ovCancel, margins(-1, px(46), 0, 16, 0, 0));
+        } else {
+            ovCancel = null;
+        }
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
+        lp.leftMargin = lp.rightMargin = px(28);
+        overlay.addView(card, lp);
+        root.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void updateWorking(long done, long total, int files, String name) {
+        if (overlay == null) return;
+        if (total > 0) {
+            ovBar.setIndeterminate(false);
+            int pm = (int) Math.min(1000, done * 1000 / total);
+            ovBar.setProgress(pm);
+            ovPercent.setText((pm / 10) + "%  ·  " + fmtSize(done) + " / " + fmtSize(total));
+        } else {
+            ovPercent.setText(ovVerb + " " + files + " 个文件 · " + fmtSize(done));
+        }
+        ovDetail.setText(name);
+    }
+
+    private void hideWorking() {
+        if (overlay != null) root.removeView(overlay);
+        overlay = null;
+        busy = false;
+    }
+
+    // ================= 列表（首页、压缩包内容） =================
+
+    static final class Row {
+        final String icon, title, sub, right;
+        final Object tag;
+
+        Row(String icon, String title, String sub, String right, Object tag) {
+            this.icon = icon;
+            this.title = title;
+            this.sub = sub;
+            this.right = right;
+            this.tag = tag;
+        }
+    }
+
+    private static final class Holder {
+        TextView icon, title, sub, right;
+    }
+
+    private ListView list(List<Row> rows, Consumer<Row> onClick, Consumer<Row> onLong) {
+        ListView lv = new ListView(this);
+        lv.setAdapter(new BaseAdapter() {
+            @Override
+            public int getCount() {
+                return rows.size();
+            }
+
+            @Override
+            public Object getItem(int i) {
+                return rows.get(i);
+            }
+
+            @Override
+            public long getItemId(int i) {
+                return i;
+            }
+
+            @Override
+            public View getView(int i, View v, ViewGroup parent) {
+                if (v == null) v = makeRowView();
+                Holder h = (Holder) v.getTag();
+                Row r = rows.get(i);
+                h.icon.setText(r.icon);
+                h.title.setText(r.title);
+                h.sub.setText(r.sub);
+                h.sub.setVisibility(TextUtils.isEmpty(r.sub) ? View.GONE : View.VISIBLE);
+                h.right.setText(r.right);
+                return v;
+            }
+        });
+        lv.setDivider(new ColorDrawable(LINE));
+        lv.setDividerHeight(1);
+        lv.setBackground(glass(16));
+        lv.setClipToOutline(true);
+        lv.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        lv.setFastScrollEnabled(rows.size() > 80);
+        if (onClick != null) {
+            lv.setOnItemClickListener((p, v, pos, id) -> onClick.accept(rows.get(pos)));
+        }
+        if (onLong != null) {
+            lv.setOnItemLongClickListener((p, v, pos, id) -> {
+                onLong.accept(rows.get(pos));
+                return true;
+            });
+        }
+        return lv;
+    }
+
+    private View makeRowView() {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(px(14), px(12), px(16), px(12));
+        row.setMinimumHeight(px(58));
+        row.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), 0x14FFFFFF));
+        Holder h = new Holder();
+        h.icon = text("", 22, INK);
+        h.icon.setGravity(Gravity.CENTER);
+        row.addView(h.icon, new LinearLayout.LayoutParams(px(40), -2));
+        LinearLayout mid = vertical();
+        h.title = text("", 15, INK);
+        h.title.setSingleLine(true);
+        h.title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        h.sub = text("", 12, MUTED);
+        h.sub.setSingleLine(true);
+        h.sub.setEllipsize(TextUtils.TruncateAt.START);
+        mid.addView(h.title);
+        mid.addView(h.sub, margins(-1, -2, 0, 2, 0, 0));
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, -2, 1);
+        mlp.leftMargin = px(8);
+        row.addView(mid, mlp);
+        h.right = text("", 12, MUTED);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-2, -2);
+        rlp.leftMargin = px(10);
+        row.addView(h.right, rlp);
+        row.setClickable(false);
+        row.setDuplicateParentStateEnabled(false);
+        row.setTag(h);
+        return row;
+    }
+
+    // ================= 小部件 =================
+
+    private void setScreen(View v) {
+        content.removeAllViews();
+        content.addView(v, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private View topBar(String title, String sub) {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(px(6), px(8), px(16), px(8));
+        ImageView back = icon(R.drawable.ic_chevron_left, INK, 26);
+        back.setScaleType(ImageView.ScaleType.CENTER);
+        GradientDrawable oval = new GradientDrawable();
+        oval.setShape(GradientDrawable.OVAL);
+        oval.setColor(Color.TRANSPARENT);
+        back.setBackground(ripple(oval, 0x22FFFFFF));
+        back.setClickable(true);
+        back.setOnClickListener(v -> handleBack());
+        bar.addView(back, new LinearLayout.LayoutParams(px(48), px(48)));
+        LinearLayout col = vertical();
+        TextView t = serif(title == null ? "" : title, 20, INK);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        col.addView(t);
+        if (sub != null) {
+            TextView s = text(sub, 12, MUTED);
+            s.setSingleLine(true);
+            s.setEllipsize(TextUtils.TruncateAt.START);
+            col.addView(s);
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+        lp.leftMargin = px(4);
+        bar.addView(col, lp);
+        return bar;
+    }
+
+    /** 苹果风格的大标题。 */
+    private TextView largeTitle(String s) {
+        TextView t = text(s, 30, INK);
+        t.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        t.setLetterSpacing(-0.01f);
+        return t;
+    }
+
+    private TextView sectionLabel(String s) {
+        TextView t = text(s, 13, MUTED);
+        t.setPadding(px(14), 0, 0, px(6));
+        return t;
+    }
+
+    private View divider(int leftDp) {
+        View v = new View(this);
+        v.setBackgroundColor(LINE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Math.max(1, px(0.6f)));
+        lp.leftMargin = px(leftDp);
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    private ImageView icon(int res, int color, int sizeDp) {
+        ImageView v = new ImageView(this);
+        v.setImageResource(res);
+        v.setImageTintList(ColorStateList.valueOf(color));
+        v.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        v.setLayoutParams(new LinearLayout.LayoutParams(px(sizeDp), px(sizeDp)));
+        return v;
+    }
+
+    /** 设置里那种彩色圆角小方块图标。 */
+    private View badge(int res, int color, int sizeDp) {
+        ImageView v = icon(res, 0xFFFFFFFF, sizeDp);
+        v.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        int pad = Math.round(sizeDp * 0.2f);
+        v.setPadding(px(pad), px(pad), px(pad), px(pad));
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{lighten(color), color});
+        g.setCornerRadius(px(sizeDp * 0.28f));
+        v.setBackground(g);
+        return v;
+    }
+
+    private static int lighten(int c) {
+        int r = Math.min(255, ((c >> 16) & 0xFF) + 28), g = Math.min(255, ((c >> 8) & 0xFF) + 28), b = Math.min(255, (c & 0xFF) + 28);
+        return 0xFF000000 | (r << 16) | (g << 8) | b;
+    }
+
+    private ImageView iconButton(int res, View.OnClickListener l) {
+        ImageView v = icon(res, ACCENT, 44);
+        v.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        v.setPadding(px(11), px(11), px(11), px(11));
+        GradientDrawable oval = new GradientDrawable();
+        oval.setShape(GradientDrawable.OVAL);
+        oval.setColor(Color.TRANSPARENT);
+        v.setBackground(ripple(oval, 0x22FFFFFF));
+        v.setClickable(true);
+        v.setOnClickListener(l);
+        return v;
+    }
+
+    private TextView navText(String s, boolean bold, View.OnClickListener l) {
+        TextView t = text(s, 16, ACCENT);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setGravity(Gravity.CENTER_VERTICAL);
+        t.setPadding(px(4), px(8), px(4), px(8));
+        t.setClickable(true);
+        t.setOnClickListener(l);
+        return t;
+    }
+
+    private EditText field(String hint, boolean secret) {
+        EditText et = new EditText(this);
+        et.setInputType(secret ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD : InputType.TYPE_CLASS_TEXT);
+        et.setHint(hint);
+        et.setSingleLine(true);
+        return et;
+    }
+
+    private void showWithKeyboard(AlertDialog d, EditText et) {
+        if (d.getWindow() != null) {
+            d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        }
+        d.show();
+        et.requestFocus();
+    }
+
+    private void hideKeyboard() {
+        View f = getCurrentFocus();
+        InputMethodManager im = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (f != null && im != null) im.hideSoftInputFromWindow(f.getWindowToken(), 0);
+    }
+
+    private LinearLayout vertical() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
+    }
+
+    private TextView text(String s, float sp, int color) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        t.setTextColor(color);
+        return t;
+    }
+
+    private TextView serif(String s, float sp, int color) {
+        TextView t = text(s, sp, color);
+        t.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
+        return t;
+    }
+
+    private TextView button(String s, boolean primary) {
+        TextView t = text(s, 16, primary ? ON_ACCENT : INK);
+        t.setGravity(Gravity.CENTER);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        Drawable bg = primary ? round(ACCENT, 14, 0) : glass(14);
+        t.setBackground(ripple(bg, primary ? 0x33FFFFFF : 0x1AFFFFFF));
+        t.setClickable(true);
+        return t;
+    }
+
+    private GradientDrawable round(int color, float rDp, int stroke) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(rDp * dp);
+        if (stroke != 0) g.setStroke(Math.max(1, Math.round(dp)), stroke);
+        return g;
+    }
+
+    /**
+     * 轻量"玻璃"卡片：半透明白色渐变 + 细亮边。
+     * 不用实时模糊，透出后面的光晕，和普通背景一样省电。
+     */
+    private Drawable glass(float rDp) {
+        return new GlassDrawable(rDp * dp, Math.max(1f, dp), 0x1FFFFFFF, 0x0AFFFFFF);
+    }
+
+    /** 按下去轻轻缩小一点，松手弹回来（苹果那种按压手感）。 */
+    private void pressable(View v) {
+        v.setOnTouchListener((view, e) -> {
+            switch (e.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    view.animate().scaleX(0.97f).scaleY(0.97f).setDuration(110).setInterpolator(new DecelerateInterpolator()).start();
+                    break;
+                case android.view.MotionEvent.ACTION_UP:
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(260).setInterpolator(new OvershootInterpolator(2f)).start();
+                    break;
+            }
+            return false;
+        });
+    }
+
+    /** 深色底 + 两团静态柔光，玻璃卡片放在上面才有通透感。 */
+    private Drawable backdrop() {
+        GradientDrawable base = new GradientDrawable();
+        base.setColor(BG);
+        return new LayerDrawable(new Drawable[]{
+                base,
+                radial(0.95f, 0.02f, 380, 0x55D97757),
+                radial(0.05f, 0.80f, 340, 0x22C9A882)});
+    }
+
+    private GradientDrawable radial(float cx, float cy, float rDp, int color) {
+        GradientDrawable g = new GradientDrawable();
+        g.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+        g.setColors(new int[]{color, color & 0x00FFFFFF});
+        g.setGradientCenter(cx, cy);
+        g.setGradientRadius(rDp * dp);
+        return g;
+    }
+
+    private static RippleDrawable ripple(Drawable bg, int color) {
+        return new RippleDrawable(ColorStateList.valueOf(color), bg, null);
+    }
+
+    private LinearLayout.LayoutParams margins(int w, int h, int l, int t, int r, int b) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(w, h);
+        lp.setMargins(px(l), px(t), px(r), px(b));
+        return lp;
+    }
+
+    private LinearLayout.LayoutParams margins(int w, int h, int l, int t, int r, int b, float weight) {
+        LinearLayout.LayoutParams lp = margins(w, h, l, t, r, b);
+        lp.weight = weight;
+        return lp;
+    }
+
+    private int px(float d) {
+        return Math.round(d * dp);
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    private void alert(String title, String msg) {
+        new AlertDialog.Builder(this).setTitle(title).setMessage(msg).setPositiveButton("好", null).show();
+    }
+
+    // ================= 文件工具 =================
+
+    @SuppressWarnings("deprecation")
+    private static File outputRoot() {
+        return new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "启封");
+    }
+
+    @SuppressWarnings("deprecation")
+    private static String displayPath(File f) {
+        String p = f.getAbsolutePath();
+        String ext = Environment.getExternalStorageDirectory().getAbsolutePath();
+        if (p.equals(ext)) return "内部存储";
+        if (p.startsWith(ext + "/")) return "内部存储/" + p.substring(ext.length() + 1);
+        return p;
+    }
+
+    private List<File> listOutputDirs() {
+        List<File> out = new ArrayList<>();
+        File[] fs = outputRoot().listFiles();
+        if (fs != null) for (File f : fs) if (f.isDirectory() && !f.getName().startsWith(".")) out.add(f);
+        out.sort((a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        return out;
+    }
+
+    private static File uniqueDir(File parent, String name) {
+        File f = new File(parent, name);
+        for (int i = 2; f.exists(); i++) f = new File(parent, name + " (" + i + ")");
+        return f;
+    }
+
+    private static int childCount(File d) {
+        String[] s = d.list();
+        return s == null ? 0 : s.length;
+    }
+
+    private static void deleteRecursive(File f) {
+        FileOps.deleteRecursive(f);
+    }
+
+    private void cleanCache() {
+        File[] fs = getCacheDir().listFiles();
+        if (fs != null) for (File f : fs) if (f.getName().startsWith("in_")) f.delete();
+    }
+
+    static String fmtDate(long t) {
+        Calendar now = Calendar.getInstance(), c = Calendar.getInstance();
+        c.setTimeInMillis(t);
+        if (now.get(Calendar.YEAR) == c.get(Calendar.YEAR)) {
+            if (now.get(Calendar.DAY_OF_YEAR) == c.get(Calendar.DAY_OF_YEAR)) {
+                return "今天 " + new SimpleDateFormat("HH:mm", Locale.CHINA).format(new Date(t));
+            }
+            if (now.get(Calendar.DAY_OF_YEAR) - 1 == c.get(Calendar.DAY_OF_YEAR)) {
+                return "昨天 " + new SimpleDateFormat("HH:mm", Locale.CHINA).format(new Date(t));
+            }
+            return new SimpleDateFormat("M月d日 HH:mm", Locale.CHINA).format(new Date(t));
+        }
+        return new SimpleDateFormat("yyyy/M/d", Locale.CHINA).format(new Date(t));
+    }
+
+    static String fmtSize(long b) {
+        if (b < 1024) return b + " B";
+        double k = b / 1024.0;
+        if (k < 1024) return String.format(Locale.ROOT, "%.0f KB", k);
+        double m = k / 1024.0;
+        if (m < 1024) return String.format(Locale.ROOT, m < 10 ? "%.1f MB" : "%.0f MB", m);
+        return String.format(Locale.ROOT, "%.2f GB", m / 1024.0);
+    }
+
+    static String iconFor(String name, boolean dir) {
+        if (dir) return "📁";
+        String n = name.toLowerCase(Locale.ROOT);
+        int dot = n.lastIndexOf('.');
+        String e = dot >= 0 ? n.substring(dot + 1) : "";
+        switch (e) {
+            case "jpg": case "jpeg": case "png": case "gif": case "webp": case "bmp": case "heic": case "heif":
+                return "🖼️";
+            case "mp4": case "mkv": case "avi": case "mov": case "3gp": case "webm": case "flv": case "wmv":
+                return "🎬";
+            case "mp3": case "wav": case "flac": case "aac": case "m4a": case "ogg": case "amr": case "wma":
+                return "🎵";
+            case "zip": case "7z": case "rar": case "tar": case "gz": case "tgz": case "bz2": case "xz":
+                return "📦";
+            case "apk":
+                return "🤖";
+            case "xls": case "xlsx": case "csv":
+                return "📊";
+            case "ppt": case "pptx":
+                return "📽️";
+            case "txt": case "md": case "log":
+                return "📝";
+            default:
+                return "📄";
+        }
+    }
+
+    static String describe(Throwable t) {
+        if (t instanceof Archives.FriendlyException) return t.getMessage();
+        if (t instanceof OutOfMemoryError || Archives.isMemoryLimit(t)) {
+            return "手机内存不够，解不开这个压缩包（它可能用了特别大的压缩字典）。";
+        }
+        if (Archives.isNoSpace(t)) return "手机存储空间不够了，清理一些再试。";
+        for (Throwable c = t; c != null; c = c.getCause()) {
+            String m = c.getMessage();
+            if (m != null && (m.contains("EACCES") || m.contains("Permission denied"))) {
+                return "没有权限写入文件夹。";
+            }
+        }
+        return "文件可能损坏了，或者格式不支持。\n（" + t.getClass().getSimpleName()
+                + (t.getMessage() != null ? "：" + t.getMessage() : "") + "）";
+    }
+
+    /** 压缩、复制、移动出错时的说明。 */
+    static String describeOp(Throwable t) {
+        if (t instanceof Archives.FriendlyException) return t.getMessage();
+        if (Archives.isNoSpace(t)) return "手机存储空间不够了，清理一些再试。";
+        for (Throwable c = t; c != null; c = c.getCause()) {
+            String m = c.getMessage();
+            if (m == null) continue;
+            if (m.contains("EACCES") || m.contains("Permission denied") || m.contains("EPERM")) {
+                return "没有权限操作这个文件夹。\n如果还没开启「所有文件访问权限」，先去开启再试。";
+            }
+            if (m.codePoints().anyMatch(cp -> cp >= 0x4E00 && cp <= 0x9FFF)) return m;   // 我们自己写的中文提示
+        }
+        return "出错了：" + t.getClass().getSimpleName() + (t.getMessage() != null ? "：" + t.getMessage() : "");
+    }
+}
