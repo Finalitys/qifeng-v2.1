@@ -357,5 +357,8 @@ final class En {
         m.put("用到的第三方组件：", "Third-party components:");
         m.put("UnRAR 许可：只能用来解压 RAR，不能用来做 RAR 压缩软件", "UnRAR license: may only be used to extract RAR, not to create RAR archivers");
         m.put("完整条款见 GitHub 仓库里的 LICENSE 和 NOTICE 文件。", "See LICENSE and NOTICE in the GitHub repository for full terms.");
+        m.put("删除%s？", "Delete %s?");
+        m.put("清理%s里的旧文件", "Clean up old files in %s");
+        m.put("M月d日 HH:mm", "MMM d, HH:mm");
     }
 }

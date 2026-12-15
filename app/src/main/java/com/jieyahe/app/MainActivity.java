@@ -2268,7 +2268,7 @@ public class MainActivity extends Activity {
                 if (m[0] >= 1024) s.append(L.t("（")).append(String.format(Locale.ROOT, "%,d", m[0])).append(L.t(" 字节）"));
                 s.append('\n');
                 if (f.isDirectory()) s.append(L.t("包含：")).append(m[1]).append(L.t(" 个文件，")).append(m[2]).append(L.t(" 个文件夹\n"));
-                s.append(L.t("修改时间：")).append(new SimpleDateFormat(L.t("yyyy年M月d日 HH:mm"), Locale.CHINA).format(new Date(f.lastModified())));
+                s.append(L.t("修改时间：")).append(new SimpleDateFormat(L.t("yyyy年M月d日 HH:mm"), L.locale()).format(new Date(f.lastModified())));
                 alert(f.getName(), s.toString());
             });
         });
@@ -2315,7 +2315,7 @@ public class MainActivity extends Activity {
         for (File f : files) if (trash.cannotHold(f)) hard = true;
         final boolean permanent = hard;
         new AlertDialog.Builder(this)
-                .setTitle(L.t("删除") + (L.en ? " " : "") + what + L.t("？"))
+                .setTitle(L.f("删除%s？", what))
                 .setMessage(permanent
                         ? L.t("里面包含「最近删除」本身，所以会直接彻底删除，找不回来。")
                         : L.t("会先放进「最近删除」，30 天内可以恢复。\n（在「位置」页最下面）"))
@@ -2588,7 +2588,7 @@ public class MainActivity extends Activity {
         }
         String where = L.t(socialApp.label) + (socialCat == Social.Cat.ALL ? "" : L.t("「") + L.t(socialCat.label) + L.t("」"));
         new AlertDialog.Builder(this)
-                .setTitle(L.en ? "Clean up old files in " + where : "清理" + where + "里的旧文件")
+                .setTitle(L.f("清理%s里的旧文件", where))
                 .setItems(items, (d, w) -> {
                     List<Social.Found> g = groups.get(w);
                     if (g.isEmpty()) {
@@ -2626,8 +2626,11 @@ public class MainActivity extends Activity {
 
     /** 0 跟随系统，1 简体中文，2 English */
     private void applyLang() {
-        int m = prefs.getInt("lang", 0);
-        L.en = m == 2 || (m == 0 && !"zh".equals(Locale.getDefault().getLanguage()));
+        if (!prefs.contains("language") && prefs.contains("lang")) {   // v2.3 存的是数字：1 简体，2 English
+            int old = prefs.getInt("lang", 0);
+            prefs.edit().putString("language", old == 1 ? "zh" : old == 2 ? "en" : "").remove("lang").apply();
+        }
+        L.set(prefs.getString("language", ""));
     }
 
     private boolean mascotOn() {
@@ -2649,12 +2652,16 @@ public class MainActivity extends Activity {
         // 语言
         col.addView(sectionLabel(L.t("语言")));
         LinearLayout g1 = settingsGroup();
-        g1.setPadding(px(10), px(10), px(10), px(10));
-        g1.addView(segmented(new String[]{"跟随系统", "简体中文", "English"}, prefs.getInt("lang", 0), i -> {
-            prefs.edit().putInt("lang", i).apply();
-            applyLang();
-            showSettings();
-        }, 13.5f), new LinearLayout.LayoutParams(-1, px(36)));
+        String chosen = prefs.getString("language", "");
+        for (int i = 0; i < L.CODES.length; i++) {
+            String code = L.CODES[i];
+            if (i > 0) g1.addView(divider(16));
+            g1.addView(choiceRow(i == 0 ? L.t(L.NAMES[0]) : L.NAMES[i], code.equals(chosen), () -> {
+                prefs.edit().putString("language", code).apply();
+                applyLang();
+                showSettings();
+            }));
+        }
         col.addView(g1);
 
         // 吉祥物（只有自用版有）
@@ -2732,6 +2739,21 @@ public class MainActivity extends Activity {
         g.setBackground(glass(14));
         g.setClipToOutline(true);
         return g;
+    }
+
+    /** 单选的一行：名字 + 选中时右边一个勾。 */
+    private View choiceRow(String title, boolean on, Runnable click) {
+        LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(px(14), px(10), px(16), px(10));
+        r.setMinimumHeight(px(48));
+        r.addView(text(title, 15.5f, INK), new LinearLayout.LayoutParams(0, -2, 1));
+        TextView check = text(on ? "✓" : "", 17, ACCENT);
+        r.addView(check);
+        r.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), 0x14FFFFFF));
+        r.setClickable(true);
+        r.setOnClickListener(v -> click.run());
+        return r;
     }
 
     private View switchRow(String title, String sub, boolean on, Consumer<Boolean> changed) {
@@ -3556,7 +3578,7 @@ public class MainActivity extends Activity {
             if (now.get(Calendar.DAY_OF_YEAR) - 1 == c.get(Calendar.DAY_OF_YEAR)) {
                 return L.t("昨天 ") + new SimpleDateFormat("HH:mm", Locale.CHINA).format(new Date(t));
             }
-            return (L.en ? new SimpleDateFormat("MMM d, HH:mm", Locale.US) : new SimpleDateFormat("M月d日 HH:mm", Locale.CHINA)).format(new Date(t));
+            return new SimpleDateFormat(L.t("M月d日 HH:mm"), L.locale()).format(new Date(t));
         }
         return new SimpleDateFormat("yyyy/M/d", Locale.CHINA).format(new Date(t));
     }
