@@ -390,5 +390,32 @@ final class En {
         m.put("用其他应用打开", "Open with another app");
         m.put("只解压这一个", "Extract just this one");
         m.put("……（只显示前 256 KB）", "… (showing the first 256 KB only)");
+        // v2.6 更多聊天 App、网盘下载
+        m.put("微信、QQ、Telegram、X 等存到手机的文件", "Files saved by WeChat, QQ, Telegram, X and more");
+        m.put("网盘下载", "Cloud downloads");
+        m.put("百度网盘、阿里云盘、夸克等下载到手机的文件", "Files downloaded from Baidu Netdisk, Aliyun Drive, Quark and more");
+        m.put("网盘 App 下载到手机里的文件", "Files cloud drive apps downloaded to your phone");
+        m.put("聊天 App 存到手机里的文件", "Files chat apps saved to your phone");
+        m.put("还没找到网盘下载的文件", "No cloud downloads found yet");
+        m.put("还没找到聊天 App 存的文件", "No files from chat apps found yet");
+        m.put("启封不联网，没法直接登录网盘。先在网盘 App 里把文件下载到手机，下载好的就会出现在这里，可以直接解压。", "Qifeng works offline, so it can't sign in to cloud drives. Download files to your phone in the cloud drive app first. They'll show up here, ready to extract.");
+        m.put("在聊天 App 里把文件「保存到手机」或「下载」后，就会出现在这里。", "Files you \"Save to phone\" or \"Download\" in a chat app will show up here.");
+        m.put("能认出的 App：", "Supported apps: ");
+        m.put("启封不联网，没法直接登录%s。先在%s App 里把文件下载到手机，下载好的就会出现在这里，可以直接解压。", "Qifeng works offline, so it can't sign in to %s. Download files to your phone in the %s app first. They'll show up here, ready to extract.");
+        m.put("如果下载的文件放在它自己的私有文件夹（Android/data），安卓 11 起别的 App 都看不到。可以在它的设置里把下载位置改到手机的「Download」文件夹。", "If the app keeps downloads in its private folder (Android/data), other apps can't see them on Android 11 and later. Change its download location to your phone's \"Download\" folder in its settings.");
+        m.put("在 %s 里把文件「保存到手机」或「下载」后，就会出现在这里。", "Files you \"Save to phone\" or \"Download\" in %s will show up here.");
+        m.put("微博", "Weibo");
+        m.put("小红书", "RedNote");
+        m.put("钉钉", "DingTalk");
+        m.put("企业微信", "WeCom");
+        m.put("飞书", "Feishu");
+        m.put("百度网盘", "Baidu Netdisk");
+        m.put("阿里云盘", "Aliyun Drive");
+        m.put("夸克", "Quark");
+        m.put("123云盘", "123pan");
+        m.put("天翼云盘", "Tianyi Cloud");
+        m.put("移动云盘", "China Mobile Cloud");
+        m.put("迅雷", "Xunlei");
+        m.put("坚果云", "Nutstore");
     }
 }

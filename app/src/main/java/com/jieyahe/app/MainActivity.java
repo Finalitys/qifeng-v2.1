@@ -234,6 +234,8 @@ public class MainActivity extends Activity {
     // 社交文件（微信 / QQ）
     private Screen archiveFrom = Screen.HOME;          // 从哪个页面打开的压缩包，返回时回到那里
     private Social.App socialApp = Social.App.WECHAT;
+    private Social.Group socialGroup = Social.Group.SOCIAL;
+    private List<Social.App> socialApps;          // 这台手机上找得到文件夹的 App（进来时算一次）
     private Social.Cat socialCat = Social.Cat.ALL;
     private int socialSort;                            // 0 最新 1 最大 2 名称
     private final Map<Social.App, Social.Result> socialData = new HashMap<>();
@@ -543,7 +545,7 @@ public class MainActivity extends Activity {
             picked.clear();
             switch (g) {
                 case "trash": showTrash(); break;
-                case "social": socialFresh.clear(); showSocial(); break;
+                case "social": openSocial(Social.Group.SOCIAL); break;
                 case "big": openBig(); break;
                 case "dup": openDup(); break;
                 default: break;
@@ -1179,13 +1181,11 @@ public class MainActivity extends Activity {
         LinearLayout gs = vertical();
         gs.setBackground(glass(14));
         gs.setClipToOutline(true);
-        gs.addView(placeRow(R.drawable.ic_chat, 0xFF3FA36B, L.t("社交文件"), L.t("微信、QQ 存到手机的文件 · 按类型整理、清理"),
-                null, () -> {
-                    socialFresh.clear();
-                    picking = false;
-                    picked.clear();
-                    showSocial();
-                }));
+        gs.addView(placeRow(R.drawable.ic_chat, 0xFF3FA36B, L.t("社交文件"), L.t("微信、QQ、Telegram、X 等存到手机的文件"),
+                null, () -> openSocial(Social.Group.SOCIAL)));
+        gs.addView(divider(58));
+        gs.addView(placeRow(R.drawable.ic_cloud, 0xFF3B8FD9, L.t("网盘下载"), L.t("百度网盘、阿里云盘、夸克等下载到手机的文件"),
+                null, () -> openSocial(Social.Group.CLOUD)));
         col.addView(gs, margins(-1, -2, 0, 14, 0, 0));
 
         LinearLayout gt = vertical();
@@ -2456,15 +2456,41 @@ public class MainActivity extends Activity {
     private void showSocial() {
         screen = Screen.SOCIAL;
         closeMenuNow();
-        final Social.App app = socialApp;
+        boolean cloud = socialGroup == Social.Group.CLOUD;
         LinearLayout col = vertical();
-        LinearLayout bar = (LinearLayout) topBar(L.t("社交文件"), L.t("微信、QQ 存到手机里的文件"));
+        LinearLayout bar = (LinearLayout) topBar(cloud ? L.t("网盘下载") : L.t("社交文件"),
+                cloud ? L.t("网盘 App 下载到手机里的文件") : L.t("聊天 App 存到手机里的文件"));
         col.addView(bar);
         if (!hasAllFiles()) {
             col.addView(permissionCard(), margins(-1, -2, 16, 8, 16, 0));
             setScreen(col);
             return;
         }
+        if (socialApps == null) socialApps = Social.present(Environment.getExternalStorageDirectory(), socialGroup);
+        if (socialApps.isEmpty()) {
+            ScrollView sv = new ScrollView(this);
+            LinearLayout empty = vertical();
+            empty.setGravity(Gravity.CENTER_HORIZONTAL);
+            empty.setPadding(px(22), px(30), px(22), px(30));
+            empty.addView(icon(cloud ? R.drawable.ic_cloud : R.drawable.ic_chat, 0x55F0EEE6, 52));
+            TextView et = text(cloud ? L.t("还没找到网盘下载的文件") : L.t("还没找到聊天 App 存的文件"), 16, INK);
+            et.setGravity(Gravity.CENTER);
+            empty.addView(et, margins(-2, -2, 0, 12, 0, 0));
+            TextView help = text((cloud ? L.t("启封不联网，没法直接登录网盘。先在网盘 App 里把文件下载到手机，下载好的就会出现在这里，可以直接解压。")
+                    : L.t("在聊天 App 里把文件「保存到手机」或「下载」后，就会出现在这里。"))
+                    + "\n\n" + L.t("能认出的 App：") + TextUtils.join(L.t("、"),
+                    Social.names(socialGroup).stream().map(L::t).collect(java.util.stream.Collectors.toList())), 13, MUTED);
+            help.setLineSpacing(px(3), 1f);
+            help.setPadding(px(16), px(14), px(16), px(14));
+            help.setBackground(glass(14));
+            empty.addView(help, margins(-1, -2, 0, 18, 0, 0));
+            sv.addView(empty);
+            col.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+            setScreen(col);
+            return;
+        }
+        if (!socialApps.contains(socialApp)) socialApp = socialApps.get(0);
+        final Social.App app = socialApp;
         Social.Result data = socialData.get(app);
         if (data != null && !data.files.isEmpty()) {
             if (picking) {
@@ -2480,17 +2506,36 @@ public class MainActivity extends Activity {
         in.setPadding(px(16), 0, px(16), 0);
         col.addView(in, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        Social.App[] apps = Social.App.values();
-        String[] names = new String[apps.length];
-        for (int i = 0; i < apps.length; i++) names[i] = apps[i].label;
-        in.addView(segmented(names, app.ordinal(), i -> {
-            if (socialApp == apps[i]) return;
-            socialApp = apps[i];
-            socialCat = Social.Cat.ALL;
-            picking = false;
-            picked.clear();
-            showSocial();
-        }, 14), margins(-1, px(38), 0, 4, 0, 10));
+        // App：多了就横着滑
+        android.widget.HorizontalScrollView appScroll = new android.widget.HorizontalScrollView(this);
+        appScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout appRow = new LinearLayout(this);
+        View sel = null;
+        for (Social.App a : socialApps) {
+            boolean on = a == app;
+            TextView chip = text(L.t(a.label), 14.5f, on ? ON_ACCENT : INK);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(px(16), 0, px(16), 0);
+            chip.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            chip.setBackground(ripple(round(on ? ACCENT : 0x1AFFFFFF, 18, on ? 0 : 0x14FFFFFF), 0x22FFFFFF));
+            chip.setClickable(true);
+            chip.setOnClickListener(v -> {
+                if (socialApp == a) return;
+                socialApp = a;
+                socialCat = Social.Cat.ALL;
+                picking = false;
+                picked.clear();
+                showSocial();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, px(36));
+            lp.rightMargin = px(8);
+            appRow.addView(chip, lp);
+            if (on) sel = chip;
+        }
+        appScroll.addView(appRow);
+        in.addView(appScroll, margins(-1, -2, 0, 4, 0, 10));
+        final View selChip = sel;
+        if (selChip != null) appScroll.post(() -> appScroll.scrollTo(Math.max(0, selChip.getLeft() - px(40)), 0));
 
         // 重新扫描（每次进来扫一次；有旧结果先显示旧的）
         if (!socialFresh.contains(app)) {
@@ -2605,6 +2650,17 @@ public class MainActivity extends Activity {
         setScreen(col);
     }
 
+    /** 从「位置」页进来：重新看看手机上有哪些 App，重新扫。 */
+    private void openSocial(Social.Group g) {
+        if (socialGroup != g) socialCat = Social.Cat.ALL;
+        socialGroup = g;
+        socialApps = null;
+        socialFresh.clear();
+        picking = false;
+        picked.clear();
+        showSocial();
+    }
+
     private static boolean sameFiles(Social.Result a, Social.Result b) {
         if (a == null || b == null || a.files.size() != b.files.size() || a.truncated != b.truncated) return false;
         for (int i = 0; i < a.files.size(); i++) {
@@ -2615,6 +2671,14 @@ public class MainActivity extends Activity {
     }
 
     private static String socialHelp(Social.App app) {
+        if (app.group == Social.Group.CLOUD) {
+            return L.f("启封不联网，没法直接登录%s。先在%s App 里把文件下载到手机，下载好的就会出现在这里，可以直接解压。", L.t(app.label), L.t(app.label))
+                    + "\n\n" + L.t("如果下载的文件放在它自己的私有文件夹（Android/data），安卓 11 起别的 App 都看不到。可以在它的设置里把下载位置改到手机的「Download」文件夹。");
+        }
+        if (app != Social.App.WECHAT && app != Social.App.QQ) {
+            return L.f("在 %s 里把文件「保存到手机」或「下载」后，就会出现在这里。", L.t(app.label))
+                    + "\n\n" + L.t("为什么：安卓 11 起，系统不允许别的 App 读取") + L.t(app.label) + L.t("自己的文件夹，没保存出来的文件这里看不到。");
+        }
         String how = app == Social.App.WECHAT
                 ? L.t("在微信里打开文件 → 右上角「…」→「保存到手机」或「用其他应用打开」。\n图片、视频：长按 →「保存」。")
                 : L.t("在 QQ 里打开文件 → 右上角「…」→「保存到手机」或「另存为」。\n图片、视频：长按 →「保存」。");

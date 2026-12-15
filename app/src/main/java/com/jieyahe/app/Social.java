@@ -6,13 +6,16 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
- * 找出微信、QQ 存到手机里的文件，并按类型分好。
+ * 找出微信、QQ、Telegram 等聊天 App，以及各家网盘 App 存到手机里的文件，并按类型分好。
+ * 启封不联网：网盘里的文件要先在网盘 App 里下载到手机，这里才看得到。
  *
  * 安卓 11 起，别的 App 读不了 Android/data 里微信、QQ 自己的文件夹；
  * 这里只扫它们放到公共位置的文件（比如「保存到手机」之后），旧版本和老系统的位置也一起扫。
@@ -21,8 +24,11 @@ final class Social {
 
     private Social() {}
 
+    /** 聊天 App，还是网盘 App。 */
+    enum Group {SOCIAL, CLOUD}
+
     enum App {
-        WECHAT("微信", new String[][]{
+        WECHAT("微信", Group.SOCIAL, null, new String[][]{
                 {"Download/WeiXin", "微信下载"},
                 {"Pictures/WeiXin", "微信图片"},
                 {"DCIM/WeiXin", "微信图片"},
@@ -32,7 +38,7 @@ final class Social {
                 {"tencent/MicroMsg/WeiXin", "旧版微信图片"},
                 {"Android/data/com.tencent.mm/MicroMsg/Download", "微信内部文件"},
         }),
-        QQ("QQ", new String[][]{
+        QQ("QQ", Group.SOCIAL, null, new String[][]{
                 {"Download/QQ", "QQ 下载"},
                 {"Pictures/QQ", "QQ 图片"},
                 {"DCIM/QQ", "QQ 图片"},
@@ -40,15 +46,108 @@ final class Social {
                 {"Tencent/QQfile_recv", "旧版 QQ 接收"},
                 {"Tencent/QQ_Images", "旧版 QQ 图片"},
                 {"Android/data/com.tencent.mobileqq/Tencent/QQfile_recv", "QQ 内部文件"},
-        });
+        }),
+        TELEGRAM("Telegram", Group.SOCIAL, "telegram|telegram x|nekogram|nagram",
+                paths("Android/media/org.telegram.messenger/Telegram")),
+        X("X", Group.SOCIAL, "twitter|x", paths()),
+        WHATSAPP("WhatsApp", Group.SOCIAL, null, paths(
+                "Android/media/com.whatsapp/WhatsApp/Media",
+                "Android/media/com.whatsapp.w4b/WhatsApp Business/Media",
+                "WhatsApp/Media", "Pictures/WhatsApp", "Movies/WhatsApp", "Download/WhatsApp")),
+        LINE("LINE", Group.SOCIAL, "line|line_movie", paths()),
+        DISCORD("Discord", Group.SOCIAL, "discord", paths()),
+        INSTAGRAM("Instagram", Group.SOCIAL, "instagram", paths()),
+        MESSENGER("Messenger", Group.SOCIAL, "messenger|facebook", paths()),
+        SIGNAL("Signal", Group.SOCIAL, "signal", paths()),
+        WEIBO("微博", Group.SOCIAL, "weibo|微博", paths("sina/weibo/save", "sina/weibo/weibo")),
+        XHS("小红书", Group.SOCIAL, "xhs|xiaohongshu|小红书|rednote", paths()),
+        DINGTALK("钉钉", Group.SOCIAL, "dingtalk|钉钉", paths()),
+        WECOM("企业微信", Group.SOCIAL, "wxwork|weixinwork|企业微信", paths("tencent/WeixinWork/filecache")),
+        FEISHU("飞书", Group.SOCIAL, "feishu|lark|飞书", paths()),
+
+        BAIDU("百度网盘", Group.CLOUD, "baidunetdisk|baiduyun|百度网盘", paths()),
+        ALIYUN("阿里云盘", Group.CLOUD, "adrive|aliyundrive|aliyunpan|阿里云盘", paths()),
+        QUARK("夸克", Group.CLOUD, "quark|quarkdownload|夸克|夸克网盘", paths("Quark/Download")),
+        P115("115", Group.CLOUD, "115|115yun|115pan|115网盘", paths()),
+        P123("123云盘", Group.CLOUD, "123pan|123yunpan|123云盘", paths()),
+        TIANYI("天翼云盘", Group.CLOUD, "ecloud|cloud189|tianyiyun|天翼云盘", paths()),
+        MCLOUD("移动云盘", Group.CLOUD, "mcloud|caiyun|和彩云|移动云盘", paths()),
+        XUNLEI("迅雷", Group.CLOUD, "xunlei|thunder|thunderdownload|迅雷|迅雷下载", paths()),
+        PIKPAK("PikPak", Group.CLOUD, "pikpak", paths()),
+        NUTSTORE("坚果云", Group.CLOUD, "nutstore|坚果云", paths()),
+        ONEDRIVE("OneDrive", Group.CLOUD, "onedrive", paths());
 
         final String label;
-        final String[][] roots;
+        final Group group;
+        final java.util.regex.Pattern find;   // 在常见位置找名字对得上的文件夹（不分大小写）
+        final String[][] roots;              // 一定要看的位置：{路径, 显示的名字}
 
-        App(String label, String[][] roots) {
+        App(String label, Group group, String find, String[][] roots) {
             this.label = label;
+            this.group = group;
+            this.find = find == null ? null : java.util.regex.Pattern.compile("(?i)(?:" + find + ")");
             this.roots = roots;
         }
+    }
+
+    /** 只给路径的位置，显示的名字就用路径。 */
+    private static String[][] paths(String... ps) {
+        String[][] r = new String[ps.length][];
+        for (int i = 0; i < ps.length; i++) r[i] = new String[]{ps[i], ps[i]};
+        return r;
+    }
+
+    /** 按名字找 App 文件夹时看的位置（手机根目录和几个公共文件夹的第一层）。 */
+    static final String[] PARENTS = {"", "Download", "Pictures", "DCIM", "Movies", "Documents", "Music"};
+
+    static Map<String, String[]> listParents(File storage) {
+        Map<String, String[]> m = new HashMap<>();
+        for (String p : PARENTS) {
+            String[] kids = (p.isEmpty() ? storage : new File(storage, p)).list();
+            if (kids != null) m.put(p, kids);
+        }
+        return m;
+    }
+
+    /** 这个 App 在这台手机上可能的位置：固定的 + 按名字找到的。 */
+    static List<String[]> rootsOn(File storage, App app, Map<String, String[]> kids) {
+        List<String[]> out = new ArrayList<>(java.util.Arrays.asList(app.roots));
+        if (app.find == null) return out;
+        for (String p : PARENTS) {
+            String[] ks = kids.get(p);
+            if (ks == null) continue;
+            for (String k : ks) {
+                if (k.startsWith(".") || !app.find.matcher(k).matches()) continue;
+                File d = new File(p.isEmpty() ? storage : new File(storage, p), k);
+                if (!d.isDirectory()) continue;
+                String rel = p.isEmpty() ? k : p + "/" + k;
+                out.add(new String[]{rel, rel});
+            }
+        }
+        return out;
+    }
+
+    /** 这一类里，手机上真的有文件夹的 App。 */
+    static List<App> present(File storage, Group g) {
+        Map<String, String[]> kids = listParents(storage);
+        List<App> out = new ArrayList<>();
+        for (App a : App.values()) {
+            if (a.group != g) continue;
+            for (String[] r : rootsOn(storage, a, kids)) {
+                File d = new File(storage, r[0]);
+                if (d.isDirectory() && d.canRead() && d.list() != null) {
+                    out.add(a);
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    static List<String> names(Group g) {
+        List<String> out = new ArrayList<>();
+        for (App a : App.values()) if (a.group == g) out.add(a.label);
+        return out;
     }
 
     enum Cat {
@@ -109,7 +208,7 @@ final class Social {
     static Result scan(File storage, App app, java.util.function.BooleanSupplier cancelled) {
         Result r = new Result();
         Set<String> seenDirs = new HashSet<>();
-        for (String[] root : app.roots) {
+        for (String[] root : rootsOn(storage, app, listParents(storage))) {
             File dir = new File(storage, root[0]);
             String key = canon(dir);
             if (!seenDirs.add(key)) continue;          // 文件系统不分大小写时 tencent / Tencent 是同一个
