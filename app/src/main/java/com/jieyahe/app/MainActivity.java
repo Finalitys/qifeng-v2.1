@@ -583,15 +583,69 @@ public class MainActivity extends Activity {
                     int r;
                     while ((r = in.read(buf)) != -1) out.write(buf, 0, r);
                 }
+                // 「用其他应用打开」什么文件都可能送过来：不是压缩包就问要不要保存到手机
+                boolean isArchive = Archives.detect(tmp, name) != Archives.Kind.UNKNOWN;
                 ui.post(() -> {
                     hideWorking();
-                    loadArchive(tmp, name, true);
+                    if (isArchive) loadArchive(tmp, name, true);
+                    else showReceived(tmp, name);
                 });
             } catch (Throwable t) {
                 tmp.delete();
                 ui.post(() -> {
                     hideWorking();
                     alert(L.t("打不开这个文件"), describe(t));
+                });
+            }
+        });
+    }
+
+    /** 别的 App 送来的不是压缩包：可以保存到 Download/启封（微信、QQ 里的文件就能拿出来了）。 */
+    private void showReceived(File tmp, String name) {
+        String n = TextUtils.isEmpty(name) ? tmp.getName() : name.replace('/', '_');
+        new AlertDialog.Builder(this)
+                .setTitle(n)
+                .setMessage(L.t("这不是压缩包，启封解不开。\n\n可以把它保存到手机的 Download/启封 文件夹，以后在「文件管理」里随时能找到。"))
+                .setPositiveButton(L.t("保存到手机"), (d, w) -> saveReceived(tmp, n))
+                .setNegativeButton(L.t("取消"), (d, w) -> tmp.delete())
+                .setOnCancelListener(d -> tmp.delete())
+                .show();
+    }
+
+    private void saveReceived(File tmp, String name) {
+        if (Build.VERSION.SDK_INT <= 29
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            pendingAfterPermission = () -> saveReceived(tmp, name);
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_PERM);
+            return;
+        }
+        showWorking(L.t("正在保存…"), false);
+        exec.execute(() -> {
+            File dir = outputRoot();
+            File dst = null;
+            try {
+                if (!dir.mkdirs() && !dir.isDirectory()) throw new Archives.FriendlyException(L.t("建不了文件夹：") + dir.getName());
+                long free = dir.getUsableSpace();
+                if (free > 0 && tmp.length() > free - KEEP_FREE) throw new Archives.FriendlyException(L.t("手机存储空间不够了，清理一些再试。"));
+                dst = FileOps.unique(dir, name);
+                try (InputStream in = new java.io.FileInputStream(tmp); OutputStream out = new FileOutputStream(dst)) {
+                    byte[] buf = new byte[256 * 1024];
+                    int r;
+                    while ((r = in.read(buf)) != -1) out.write(buf, 0, r);
+                }
+                tmp.delete();
+                MediaScannerConnection.scanFile(getApplicationContext(), new String[]{dst.getAbsolutePath()}, null, null);
+                ui.post(() -> {
+                    hideWorking();
+                    toast(L.t("已保存到 Download/启封"));
+                    openInFiles(dir, dir, L.t("我的文件夹"));
+                });
+            } catch (Throwable t) {
+                if (dst != null) dst.delete();
+                tmp.delete();
+                ui.post(() -> {
+                    hideWorking();
+                    alert(L.t("没法保存"), describe(t));
                 });
             }
         });

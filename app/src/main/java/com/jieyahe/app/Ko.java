@@ -382,5 +382,9 @@ final class Ko {
         m.put("移动云盘", "China Mobile Cloud");
         m.put("迅雷", "Xunlei");
         m.put("坚果云", "Nutstore");
+        m.put("这不是压缩包，启封解不开。\n\n可以把它保存到手机的 Download/启封 文件夹，以后在「文件管理」里随时能找到。", "압축 파일이 아니라서 풀 수 없어요.\n\n휴대폰의 Download/启封 폴더에 저장하면 ‘파일’에서 언제든 찾을 수 있어요.");
+        m.put("保存到手机", "휴대폰에 저장");
+        m.put("正在保存…", "저장 중…");
+        m.put("已保存到 Download/启封", "Download/启封에 저장했어요");
     }
 }

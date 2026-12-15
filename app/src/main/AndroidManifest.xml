@@ -58,6 +58,9 @@
                 <data android:mimeType="application/x-bzip2" />
                 <data android:mimeType="application/x-xz" />
                 <data android:mimeType="application/octet-stream" />
+                <!-- 微信、QQ 等常常不给准确的文件类型，只写上面这些会被它们的列表过滤掉；
+                     所以什么类型都收，不是压缩包的就让用户保存到手机 -->
+                <data android:mimeType="*/*" />
             </intent-filter>
 
             <!-- 「分享」给启封 -->

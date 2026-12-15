@@ -417,5 +417,10 @@ final class En {
         m.put("移动云盘", "China Mobile Cloud");
         m.put("迅雷", "Xunlei");
         m.put("坚果云", "Nutstore");
+        // v2.7 别的 App 送来的不是压缩包
+        m.put("这不是压缩包，启封解不开。\n\n可以把它保存到手机的 Download/启封 文件夹，以后在「文件管理」里随时能找到。", "This isn't an archive, so Qifeng can't extract it.\n\nYou can save it to the Download/启封 folder on your phone and find it in Files anytime.");
+        m.put("保存到手机", "Save to phone");
+        m.put("正在保存…", "Saving…");
+        m.put("已保存到 Download/启封", "Saved to Download/启封");
     }
 }

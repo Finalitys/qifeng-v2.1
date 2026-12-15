@@ -382,5 +382,9 @@ final class Ja {
         m.put("移动云盘", "China Mobile Cloud");
         m.put("迅雷", "Xunlei");
         m.put("坚果云", "Nutstore");
+        m.put("这不是压缩包，启封解不开。\n\n可以把它保存到手机的 Download/启封 文件夹，以后在「文件管理」里随时能找到。", "これはアーカイブではないため展開できません。\n\nスマホの Download/启封 フォルダに保存すれば、「ファイル」からいつでも見つけられます。");
+        m.put("保存到手机", "スマホに保存");
+        m.put("正在保存…", "保存中…");
+        m.put("已保存到 Download/启封", "Download/启封 に保存しました");
     }
 }
