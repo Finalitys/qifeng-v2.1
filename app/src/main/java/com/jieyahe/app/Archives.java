@@ -81,6 +81,14 @@ final class Archives {
     }
 
     abstract static class Engine implements Closeable {
+        /** 只解压这些（路径和 list() 给的一样）；null 表示全部。 */
+        java.util.function.Predicate<String> only;
+
+        /** 这一项要不要跳过（只解压选中的时候）。文件夹由里面的文件自动建出来。 */
+        boolean skip(String name, boolean dir) {
+            return only != null && (dir || !only.test(name));
+        }
+
         abstract List<Item> list() throws Exception;
 
         abstract void extract(File out, Progress p) throws Exception;
@@ -298,6 +306,7 @@ final class Archives {
         void extract(File out, Progress p) throws Exception {
             for (net.lingala.zip4j.model.FileHeader fh : zf.getFileHeaders()) {
                 if (p.cancelled()) throw new CancelledException();
+                if (skip(fh.getFileName(), fh.isDirectory())) continue;
                 File dst = resolve(out, fh.getFileName());
                 if (dst == null) continue;
                 if (fh.isDirectory()) {
@@ -384,7 +393,7 @@ final class Archives {
                 SevenZArchiveEntry e;
                 while ((e = sz.getNextEntry()) != null) {
                     if (p.cancelled()) throw new CancelledException();
-                    if (e.isAntiItem()) continue;
+                    if (e.isAntiItem() || skip(nameOf(e), e.isDirectory())) continue;
                     File dst = resolve(out, nameOf(e));
                     if (dst == null) continue;
                     if (e.isDirectory()) {
@@ -518,7 +527,7 @@ final class Archives {
                     boolean dir = (info[1] & Unrar.FILE_DIRECTORY) != 0;
                     boolean enc = (info[1] & Unrar.FILE_ENCRYPTED) != 0;
                     // 符号链接 / 硬链接一律不创建，防止指向压缩包外面的文件
-                    File dst = info[2] != 0 ? null : resolve(out, name);
+                    File dst = info[2] != 0 || skip(name, dir) ? null : resolve(out, name);
                     if (dst == null || dir) {
                         if (dst != null) dst.mkdirs();
                         rc = Unrar.process(h, null, null);
@@ -641,6 +650,7 @@ final class Archives {
                     if (p.cancelled()) throw new CancelledException();
                     if (skip(e) || !tin.canReadEntryData(e)) continue;
                     String name = tarName(e);
+                    if (skip(name, e.isDirectory())) continue;
                     File dst = resolve(out, name);
                     if (dst == null) continue;
                     if (e.isDirectory()) {

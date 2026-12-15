@@ -360,5 +360,35 @@ final class En {
         m.put("删除%s？", "Delete %s?");
         m.put("清理%s里的旧文件", "Clean up old files in %s");
         m.put("M月d日 HH:mm", "MMM d, HH:mm");
+        // v2.5 整理空间、压缩包预览
+        m.put("大文件", "Large files");
+        m.put("找出最占空间的文件", "Find what takes up the most space");
+        m.put("重复文件", "Duplicates");
+        m.put("内容完全一样的文件，只留一份", "Identical files, keep just one");
+        m.put("选择", "Select");
+        m.put("手机里最占空间的 %d 个文件", "The %d largest files on your phone");
+        m.put("正在统计…", "Counting…");
+        m.put("没找到文件", "No files found");
+        m.put("这些一共 %s · 手机还剩 %s 可用", "These total %s · %s free");
+        m.put("不含隐藏文件夹和 Android/data（系统不让看）", "Hidden folders and Android/data are skipped (the system blocks them)");
+        m.put("内容完全一样的文件", "Files with identical content");
+        m.put("正在列出文件…", "Listing files…");
+        m.put("正在列出文件… %d", "Listing files… %d");
+        m.put("正在比对 %d / %d", "Comparing %d / %d");
+        m.put("第一次可能要一两分钟，文件多的话更久", "This may take a minute or two, longer with many files");
+        m.put("重新扫描", "Rescan");
+        m.put("没有发现重复文件", "No duplicates found");
+        m.put("只比较 16 KB 以上的文件，不含隐藏文件夹", "Only files of 16 KB or more are compared; hidden folders are skipped");
+        m.put("%d 组重复 · 只留一份可以省出 %s", "%d duplicate sets · keeping one of each frees %s");
+        m.put("%d 份一样的 · 每份 %s", "%d identical copies · %s each");
+        m.put("保留 · ", "Keep · ");
+        m.put("一键清理 · 省出 %s", "Clean up · free %s");
+        m.put("一键清理重复文件", "Clean up duplicates");
+        m.put("每组保留最早的一份，其余 %d 个文件（%s）放进「最近删除」，30 天内可以恢复。", "The oldest copy in each set is kept. The other %d files (%s) go to \"Recently deleted\" and can be restored within 30 days.");
+        m.put("点文件勾选，只解压需要的", "Tap files to pick only what you need");
+        m.put("已选 %d 个 · 只解压选中的", "%d selected · only these will be extracted");
+        m.put("用其他应用打开", "Open with another app");
+        m.put("只解压这一个", "Extract just this one");
+        m.put("……（只显示前 256 KB）", "… (showing the first 256 KB only)");
     }
 }

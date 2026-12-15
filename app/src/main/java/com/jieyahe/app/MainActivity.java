@@ -112,10 +112,11 @@ public class MainActivity extends Activity {
 
     static final String[] SORTS = {"默认", "名称", "日期", "类型", "大小"};
 
-    enum Screen {HOME, ARCHIVE, TRASH, SOCIAL, SETTINGS}
+    enum Screen {HOME, ARCHIVE, TRASH, SOCIAL, SETTINGS, BIG, DUP}
 
     private final ExecutorService exec = Executors.newSingleThreadExecutor();
     private final ExecutorService listExec = Executors.newSingleThreadExecutor();   // 读文件夹，不卡界面
+    private final ExecutorService scanExec = Executors.newSingleThreadExecutor();   // 大文件、重复文件：可能要扫很久，单独一个
     private final ExecutorService thumbExec = Executors.newFixedThreadPool(2);      // 做缩略图
     static final Archives.Progress NOOP = new Archives.Progress() {
         @Override
@@ -195,6 +196,40 @@ public class MainActivity extends Activity {
     // 设置
     private android.content.SharedPreferences prefs;
     static final String GITHUB = "https://github.com/Finalitys/qifeng-v2.1";
+
+    // 压缩包里：只解压选中的文件
+    private boolean archPicking;
+    private final Set<String> archPicked = new LinkedHashSet<>();
+    private Runnable archPickUi;
+
+    // 社交文件、大文件：多选
+    private boolean picking;
+    private final Set<File> picked = new LinkedHashSet<>();
+    private List<Entry> pickEntries;
+    private ListView pickLv;
+    private Runnable pickUi;
+    private int[] keepScroll;
+
+    // 大文件、重复文件
+    static final int BIG_N = 100;
+    static final long DUP_MIN = 16 * 1024;
+    private List<Storage.F> bigData;
+    private boolean bigFresh;
+    private volatile int bigGen;
+    private List<List<Storage.F>> dupData;
+    private boolean dupFresh;
+    private volatile int dupGen;
+    private String dupStatus = "";
+    private TextView waitText;
+
+    // 桌面长按图标的快捷方式
+    static final String ACTION_GO = "com.jieyahe.app.GO";
+
+    static final Set<String> IMG_EXT = new HashSet<>(java.util.Arrays.asList(
+            "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif"));
+    static final Set<String> TXT_EXT = new HashSet<>(java.util.Arrays.asList(
+            "txt", "md", "log", "json", "xml", "csv", "ini", "cfg", "conf", "yml", "yaml", "html", "htm", "css", "js",
+            "java", "py", "c", "h", "cpp", "kt", "sh", "bat", "srt", "ass", "lrc", "properties", "toml", "sql", "nfo"));
 
     // 社交文件（微信 / QQ）
     private Screen archiveFrom = Screen.HOME;          // 从哪个页面打开的压缩包，返回时回到那里
@@ -282,6 +317,7 @@ public class MainActivity extends Activity {
         cancel = true;
         exec.shutdownNow();
         listExec.shutdownNow();
+        scanExec.shutdownNow();
         thumbExec.shutdownNow();
         if (isFinishing()) closeArchive();
         super.onDestroy();
@@ -300,12 +336,33 @@ public class MainActivity extends Activity {
         }
         if (busy) return;
         if (screen == Screen.ARCHIVE) {
+            if (archPicking) {
+                archPicking = false;
+                archPicked.clear();
+                showArchive();
+                return;
+            }
             closeArchive();
             if (archiveFrom == Screen.SOCIAL) showSocial();
+            else if (archiveFrom == Screen.BIG) showBig();
+            else if (archiveFrom == Screen.DUP) showDup();
             else showHome();
             return;
         }
-        if (screen == Screen.TRASH || screen == Screen.SOCIAL || screen == Screen.SETTINGS) {
+        if ((screen == Screen.SOCIAL || screen == Screen.BIG) && picking) {
+            stopPicking();
+            return;
+        }
+        if (screen == Screen.DUP && dupData == null) {   // 还在扫：离开就停下，省电
+            dupGen++;
+            dupFresh = false;
+        }
+        if (screen == Screen.BIG && bigData == null) {
+            bigGen++;
+            bigFresh = false;
+        }
+        if (screen == Screen.TRASH || screen == Screen.SOCIAL || screen == Screen.SETTINGS
+                || screen == Screen.BIG || screen == Screen.DUP) {
             showHome();
             return;
         }
@@ -477,6 +534,22 @@ public class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     private void handleIntent(Intent in) {
         if (in == null) return;
+        if (ACTION_GO.equals(in.getAction())) {
+            String g = in.getStringExtra("go");
+            setIntent(new Intent());
+            if (busy || g == null) return;
+            if (screen == Screen.ARCHIVE) closeArchive();
+            picking = false;
+            picked.clear();
+            switch (g) {
+                case "trash": showTrash(); break;
+                case "social": socialFresh.clear(); showSocial(); break;
+                case "big": openBig(); break;
+                case "dup": openDup(); break;
+                default: break;
+            }
+            return;
+        }
         Uri u = null;
         if (Intent.ACTION_VIEW.equals(in.getAction())) {
             u = in.getData();
@@ -549,6 +622,8 @@ public class MainActivity extends Activity {
         archName = name;
         archTemp = temp;
         password = null;
+        archPicking = false;
+        archPicked.clear();
         listArchive();
     }
 
@@ -641,9 +716,22 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_PERM);
             return;
         }
+        final Set<String> only = archPicking && !archPicked.isEmpty() ? new HashSet<>(archPicked) : null;
+        long need = totalBytes;
+        if (only != null) {
+            need = 0;
+            for (Archives.Item it : items) {
+                if (it.dir || !only.contains(it.path)) continue;
+                if (it.size < 0) {
+                    need = -1;
+                    break;
+                }
+                need += it.size;
+            }
+        }
         if (password == null) {
             for (Archives.Item it : items) {
-                if (it.encrypted) {
+                if (it.encrypted && (only == null || only.contains(it.path))) {
                     askPassword(false, () -> startExtract(outRoot, sizeOk), null);
                     return;
                 }
@@ -656,12 +744,12 @@ public class MainActivity extends Activity {
         }
         // 解压前看大小：空间不够直接拦下；大得离谱（压缩炸弹）先提醒
         long free = outRoot.getUsableSpace();
-        if (totalBytes > 0 && free > 0 && totalBytes > free - KEEP_FREE) {
-            alert(L.t("手机空间不够"), L.t("解压后大约要 ") + fmtSize(totalBytes) + L.t("，手机只剩 ") + fmtSize(free)
+        if (need > 0 && free > 0 && need > free - KEEP_FREE) {
+            alert(L.t("手机空间不够"), L.t("解压后大约要 ") + fmtSize(need) + L.t("，手机只剩 ") + fmtSize(free)
                     + L.t(" 可用（还要给系统留一点）。\n\n先清理一些空间再解压。"));
             return;
         }
-        long ratio = bombRatio();
+        long ratio = only == null ? bombRatio() : 0;
         if (ratio > 0 && !sizeOk) {
             new AlertDialog.Builder(this)
                     .setTitle(L.t("这个压缩包大小有点离谱"))
@@ -678,7 +766,7 @@ public class MainActivity extends Activity {
         final String name = archName;
         final Archives.Kind k = archKind;
         final char[] pw = password;
-        final long total = totalBytes;
+        final long total = need;
         cancel = false;
         showWorking(L.t("正在解压…"), true);
         ovVerb = L.t("已解出");
@@ -729,6 +817,7 @@ public class MainActivity extends Activity {
                     throw new Archives.FriendlyException(L.t("建不了文件夹：") + out.getName());
                 }
                 try (Archives.Engine e = Archives.open(f, name, k, pw)) {
+                    if (only != null) e.only = only::contains;
                     e.extract(out, p);
                 }
                 ui.post(() -> {
@@ -1093,9 +1182,19 @@ public class MainActivity extends Activity {
         gs.addView(placeRow(R.drawable.ic_chat, 0xFF3FA36B, L.t("社交文件"), L.t("微信、QQ 存到手机的文件 · 按类型整理、清理"),
                 null, () -> {
                     socialFresh.clear();
+                    picking = false;
+                    picked.clear();
                     showSocial();
                 }));
         col.addView(gs, margins(-1, -2, 0, 14, 0, 0));
+
+        LinearLayout gt = vertical();
+        gt.setBackground(glass(14));
+        gt.setClipToOutline(true);
+        gt.addView(placeRow(R.drawable.ic_bars, 0xFF4F7FD9, L.t("大文件"), L.t("找出最占空间的文件"), null, this::openBig));
+        gt.addView(divider(58));
+        gt.addView(placeRow(R.drawable.ic_copy, 0xFF9A6FD0, L.t("重复文件"), L.t("内容完全一样的文件，只留一份"), null, this::openDup));
+        col.addView(gt, margins(-1, -2, 0, 14, 0, 0));
 
         LinearLayout g2 = vertical();
         g2.setBackground(glass(14));
@@ -2319,7 +2418,13 @@ public class MainActivity extends Activity {
                 .setMessage(permanent
                         ? L.t("里面包含「最近删除」本身，所以会直接彻底删除，找不回来。")
                         : L.t("会先放进「最近删除」，30 天内可以恢复。\n（在「位置」页最下面）"))
-                .setPositiveButton(permanent ? L.t("彻底删除") : L.t("删除"), (d, w) -> {
+                .setPositiveButton(permanent ? L.t("彻底删除") : L.t("删除"), (d, w) -> moveToTrash(files, permanent, after))
+                .setNegativeButton(L.t("取消"), null)
+                .show();
+    }
+
+    /** 放进「最近删除」（permanent 时直接删）。 */
+    private void moveToTrash(List<File> files, boolean permanent, Runnable after) {
                     showWorking(L.t("正在删除…"), false);
                     exec.execute(() -> {
                         List<String> gone = new ArrayList<>();
@@ -2344,9 +2449,6 @@ public class MainActivity extends Activity {
                             after.run();
                         });
                     });
-                })
-                .setNegativeButton(L.t("取消"), null)
-                .show();
     }
 
     // ================= 页面：社交文件（微信 / QQ） =================
@@ -2364,7 +2466,15 @@ public class MainActivity extends Activity {
             return;
         }
         Social.Result data = socialData.get(app);
-        if (data != null && !data.files.isEmpty()) bar.addView(navText(L.t("清理"), false, v -> socialCleanDialog()));
+        if (data != null && !data.files.isEmpty()) {
+            if (picking) {
+                bar.addView(navText(L.t("全选"), false, v -> pickAll(this::showSocial)));
+                bar.addView(navText(L.t("完成"), true, v -> stopPicking()));
+            } else {
+                bar.addView(navText(L.t("选择"), false, v -> startPicking(this::showSocial)));
+                bar.addView(navText(L.t("清理"), false, v -> socialCleanDialog()));
+            }
+        }
 
         LinearLayout in = vertical();
         in.setPadding(px(16), 0, px(16), 0);
@@ -2377,6 +2487,8 @@ public class MainActivity extends Activity {
             if (socialApp == apps[i]) return;
             socialApp = apps[i];
             socialCat = Social.Cat.ALL;
+            picking = false;
+            picked.clear();
             showSocial();
         }, 14), margins(-1, px(38), 0, 4, 0, 10));
 
@@ -2449,6 +2561,8 @@ public class MainActivity extends Activity {
             chip.setClickable(true);
             chip.setOnClickListener(v -> {
                 socialCat = c;
+                picking = false;
+                picked.clear();
                 showSocial();
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, px(32));
@@ -2473,52 +2587,21 @@ public class MainActivity extends Activity {
         List<Entry> entries = new ArrayList<>(shown.size());
         for (Social.Found x : shown) entries.add(new Entry(x.f, false, x.size, x.time));
 
-        ListView lv = new ListView(this);
-        lv.setAdapter(new BaseAdapter() {
-            @Override
-            public int getCount() {
-                return shown.size();
-            }
-
-            @Override
-            public Object getItem(int i) {
-                return shown.get(i);
-            }
-
-            @Override
-            public long getItemId(int i) {
-                return i;
-            }
-
-            @Override
-            public View getView(int i, View v, ViewGroup parent) {
-                if (v == null) v = makeFileRow();
-                FileHolder h = (FileHolder) v.getTag();
-                Social.Found x = shown.get(i);
-                Entry e = entries.get(i);
-                h.entry = e;
-                bindIcon(h, e);
-                h.name.setText(x.name);
-                h.meta.setText(fmtSize(x.size) + " · " + fmtDate(x.time) + " · " + L.t(x.source));
-                h.check.setVisibility(View.GONE);
-                h.more.setVisibility(View.VISIBLE);
-                h.more.setOnClickListener(m -> socialMenu(m, x));
-                h.line.setVisibility(i == shown.size() - 1 ? View.INVISIBLE : View.VISIBLE);
-                return v;
-            }
-        });
-        lv.setDivider(null);
-        lv.setSelector(new ColorDrawable(Color.TRANSPARENT));
-        lv.setBackground(glass(14));
-        lv.setClipToOutline(true);
-        lv.setOnItemClickListener((pa, v, pos, id) -> socialOpen(shown.get(pos)));
+        ListView lv = pickList(entries, i -> {
+            Social.Found x = shown.get(i);
+            return fmtSize(x.size) + " · " + fmtDate(x.time) + " · " + L.t(x.source);
+        }, i -> socialOpen(shown.get(i)), (m, i) -> socialMenu(m, shown.get(i)), this::showSocial);
         FrameLayout box = new FrameLayout(this);
         box.addView(lv, new FrameLayout.LayoutParams(-1, -2));
         in.addView(box, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        TextView foot = text(L.t("只显示存到公共位置的文件 · 来自：") + TextUtils.join(L.t("、"), data.scanned.stream().map(L::t).distinct().collect(java.util.stream.Collectors.toList())), 11.5f, MUTED);
-        foot.setGravity(Gravity.CENTER);
-        in.addView(foot, margins(-1, -2, 0, 8, 0, 14));
+        if (picking) {
+            in.addView(pickBottom(this::rescanSocial), margins(-1, -2, 0, 8, 0, 12));
+        } else {
+            TextView foot = text(L.t("只显示存到公共位置的文件 · 来自：") + TextUtils.join(L.t("、"), data.scanned.stream().map(L::t).distinct().collect(java.util.stream.Collectors.toList())), 11.5f, MUTED);
+            foot.setGravity(Gravity.CENTER);
+            in.addView(foot, margins(-1, -2, 0, 8, 0, 14));
+        }
         setScreen(col);
     }
 
@@ -2622,6 +2705,511 @@ public class MainActivity extends Activity {
         return seg;
     }
 
+    // ================= 多选（社交文件、大文件共用） =================
+
+    private static int[] scrollOf(ListView lv) {
+        if (lv == null) return null;
+        View c = lv.getChildAt(0);
+        return new int[]{lv.getFirstVisiblePosition(), c == null ? 0 : c.getTop()};
+    }
+
+    private void startPicking(Runnable rebuild) {
+        picking = true;
+        keepScroll = scrollOf(pickLv);
+        rebuild.run();
+    }
+
+    private void stopPicking() {
+        picking = false;
+        picked.clear();
+        keepScroll = scrollOf(pickLv);
+        if (screen == Screen.SOCIAL) showSocial();
+        else if (screen == Screen.BIG) showBig();
+    }
+
+    private void pickAll(Runnable rebuild) {
+        if (pickEntries == null) return;
+        boolean all = picked.size() >= pickEntries.size();
+        picked.clear();
+        if (!all) for (Entry e : pickEntries) picked.add(e.f);
+        keepScroll = scrollOf(pickLv);
+        rebuild.run();
+    }
+
+    private void bindCheck(FileHolder h, boolean show, boolean on) {
+        h.check.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) return;
+        GradientDrawable c = new GradientDrawable();
+        c.setShape(GradientDrawable.OVAL);
+        c.setColor(on ? ACCENT : Color.TRANSPARENT);
+        c.setStroke(px(1.5f), on ? ACCENT : 0x66F0EEE6);
+        h.check.setBackground(c);
+        h.check.setText(on ? "✓" : "");
+    }
+
+    /** 文件列表：点开、⋮ 菜单、长按进入多选。 */
+    private ListView pickList(List<Entry> entries, java.util.function.IntFunction<String> meta,
+                              java.util.function.IntConsumer open, java.util.function.BiConsumer<View, Integer> menu,
+                              Runnable rebuild) {
+        ListView lv = new ListView(this);
+        BaseAdapter ad = new BaseAdapter() {
+            @Override
+            public int getCount() {
+                return entries.size();
+            }
+
+            @Override
+            public Object getItem(int i) {
+                return entries.get(i);
+            }
+
+            @Override
+            public long getItemId(int i) {
+                return i;
+            }
+
+            @Override
+            public View getView(int i, View v, ViewGroup parent) {
+                if (v == null) v = makeFileRow();
+                FileHolder h = (FileHolder) v.getTag();
+                Entry e = entries.get(i);
+                h.entry = e;
+                bindIcon(h, e);
+                h.name.setText(e.name);
+                h.meta.setText(meta.apply(i));
+                bindCheck(h, picking, picked.contains(e.f));
+                h.more.setVisibility(picking ? View.GONE : View.VISIBLE);
+                h.more.setOnClickListener(m -> menu.accept(m, i));
+                h.line.setVisibility(i == entries.size() - 1 ? View.INVISIBLE : View.VISIBLE);
+                return v;
+            }
+        };
+        lv.setAdapter(ad);
+        lv.setDivider(null);
+        lv.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        lv.setBackground(glass(14));
+        lv.setClipToOutline(true);
+        lv.setOnItemClickListener((pa, v, pos, id) -> {
+            if (picking) {
+                File f = entries.get(pos).f;
+                if (!picked.remove(f)) picked.add(f);
+                ad.notifyDataSetChanged();
+                if (pickUi != null) pickUi.run();
+            } else {
+                open.accept(pos);
+            }
+        });
+        lv.setOnItemLongClickListener((pa, v, pos, id) -> {
+            if (!picking) {
+                picked.add(entries.get(pos).f);
+                startPicking(rebuild);
+            }
+            return true;
+        });
+        if (keepScroll != null) {
+            lv.setSelectionFromTop(keepScroll[0], keepScroll[1]);
+            keepScroll = null;
+        }
+        pickEntries = entries;
+        pickLv = lv;
+        return lv;
+    }
+
+    /** 多选时底部：已选几项 + 分享 + 删除。 */
+    private View pickBottom(Runnable afterDelete) {
+        LinearLayout b = new LinearLayout(this);
+        b.setGravity(Gravity.CENTER_VERTICAL);
+        b.setBackground(round(MENU, 18, 0x24FFFFFF));
+        b.setElevation(px(10));
+        b.setPadding(px(16), px(6), px(4), px(6));
+        TextView count = text("", 14, INK);
+        b.addView(count, new LinearLayout.LayoutParams(0, -2, 1));
+        View share = barButton(R.drawable.ic_share, L.t("分享"), INK, () -> share(new ArrayList<>(picked)));
+        View del = barButton(R.drawable.ic_trash, L.t("删除"), RED, () -> confirmDelete(new ArrayList<>(picked), () -> {
+            picking = false;
+            picked.clear();
+            afterDelete.run();
+        }));
+        b.addView(share, new LinearLayout.LayoutParams(px(72), -2));
+        b.addView(del, new LinearLayout.LayoutParams(px(72), -2));
+        pickUi = () -> {
+            count.setText(picked.isEmpty() ? L.t("选择项目") : L.t("已选 ") + picked.size() + L.t(" 项"));
+            boolean any = !picked.isEmpty();
+            for (View v : new View[]{share, del}) {
+                v.setEnabled(any);
+                v.setAlpha(any ? 1f : 0.35f);
+            }
+        };
+        pickUi.run();
+        return b;
+    }
+
+    private View waiting(String msg) {
+        LinearLayout wait = vertical();
+        wait.setGravity(Gravity.CENTER);
+        ProgressBar pb = new ProgressBar(this);
+        pb.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
+        wait.addView(pb, new LinearLayout.LayoutParams(px(34), px(34)));
+        waitText = text(msg, 13, MUTED);
+        waitText.setGravity(Gravity.CENTER);
+        wait.addView(waitText, margins(-2, -2, 0, 10, 0, 0));
+        return wait;
+    }
+
+    private View emptyNote(int icon, String title, String sub) {
+        LinearLayout empty = vertical();
+        empty.setGravity(Gravity.CENTER);
+        empty.addView(icon(icon, 0x55F0EEE6, 52));
+        TextView t = text(title, 16, INK);
+        t.setGravity(Gravity.CENTER);
+        empty.addView(t, margins(-2, -2, 0, 12, 0, 0));
+        if (sub != null) {
+            TextView s2 = text(sub, 13, MUTED);
+            s2.setGravity(Gravity.CENTER);
+            empty.addView(s2, margins(-2, -2, 0, 6, 0, 0));
+        }
+        return empty;
+    }
+
+    /** 打开一个文件：压缩包在启封里打开，别的交给其他 App。 */
+    private void openFile(File f) {
+        if (!f.exists()) {
+            toast(L.t("这个文件已经不在了"));
+            return;
+        }
+        if (Archives.isArchiveName(f.getName())) loadArchive(f, f.getName(), false);
+        else openExternal(f);
+    }
+
+    private void fileMenu(View anchor, File f, Runnable afterDelete) {
+        List<File> one = Collections.singletonList(f);
+        List<Item> m = new ArrayList<>();
+        if (Archives.isArchiveName(f.getName())) m.add(new Item(L.t("解压"), R.drawable.ic_unzip, () -> openFile(f)));
+        m.add(new Item(L.t("打开所在文件夹"), R.drawable.ic_folder, () -> {
+            File dir = f.getParentFile();
+            if (dir != null) openInFiles(dir, dir, dir.getName());
+        }));
+        m.add(new Item(L.t("分享"), R.drawable.ic_share, () -> share(one)));
+        m.add(new Item(L.t("属性"), R.drawable.ic_info, () -> showProps(f)));
+        Item del = new Item(L.t("删除"), R.drawable.ic_trash, () -> confirmDelete(one, afterDelete));
+        del.danger = true;
+        del.gap = true;
+        m.add(del);
+        showMenu(anchor, f.getName(), m);
+    }
+
+    // ================= 页面：大文件 =================
+
+    private void openBig() {
+        picking = false;
+        picked.clear();
+        bigFresh = false;
+        showBig();
+    }
+
+    private void rescanBig() {
+        bigFresh = false;
+        if (screen == Screen.BIG) {
+            keepScroll = scrollOf(pickLv);
+            showBig();
+        }
+    }
+
+    private void showBig() {
+        screen = Screen.BIG;
+        closeMenuNow();
+        LinearLayout col = vertical();
+        LinearLayout bar = (LinearLayout) topBar(L.t("大文件"), L.f("手机里最占空间的 %d 个文件", BIG_N));
+        col.addView(bar);
+        if (!hasAllFiles()) {
+            col.addView(permissionCard(), margins(-1, -2, 16, 8, 16, 0));
+            setScreen(col);
+            return;
+        }
+        LinearLayout in = vertical();
+        in.setPadding(px(16), 0, px(16), 0);
+        col.addView(in, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        if (!bigFresh) {
+            bigFresh = true;
+            final int gen = ++bigGen;
+            final File root = Environment.getExternalStorageDirectory();
+            scanExec.execute(() -> {
+                if (gen != bigGen) return;
+                List<Storage.F> r = Storage.largest(root, BIG_N, () -> gen != bigGen);
+                ui.post(() -> {
+                    if (gen != bigGen) return;
+                    bigData = r;
+                    if (screen == Screen.BIG) {
+                        keepScroll = scrollOf(pickLv);
+                        showBig();
+                    }
+                });
+            });
+        }
+        List<Storage.F> data = bigData;
+        if (data == null) {
+            in.addView(waiting(L.t("正在统计…")), new LinearLayout.LayoutParams(-1, 0, 1));
+            setScreen(col);
+            return;
+        }
+        List<Storage.F> shown = new ArrayList<>();
+        for (Storage.F x : data) if (x.f.exists()) shown.add(x);
+        if (shown.isEmpty()) {
+            in.addView(emptyNote(R.drawable.ic_bars, L.t("没找到文件"), null), new LinearLayout.LayoutParams(-1, 0, 1));
+            setScreen(col);
+            return;
+        }
+        if (picking) {
+            bar.addView(navText(L.t("全选"), false, v -> pickAll(this::showBig)));
+            bar.addView(navText(L.t("完成"), true, v -> stopPicking()));
+        } else {
+            bar.addView(navText(L.t("选择"), false, v -> startPicking(this::showBig)));
+        }
+        long free = Environment.getExternalStorageDirectory().getUsableSpace();
+        in.addView(text(L.f("这些一共 %s · 手机还剩 %s 可用", fmtSize(Storage.bytes(shown)), fmtSize(free)), 12.5f, MUTED),
+                margins(-1, -2, 2, 2, 0, 10));
+        List<Entry> entries = new ArrayList<>(shown.size());
+        for (Storage.F x : shown) entries.add(new Entry(x.f, false, x.size, x.time));
+        ListView lv = pickList(entries, i -> {
+            Storage.F x = shown.get(i);
+            File dir = x.f.getParentFile();
+            return fmtSize(x.size) + " · " + fmtDate(x.time) + (dir == null ? "" : " · " + displayPath(dir));
+        }, i -> openFile(shown.get(i).f), (m, i) -> fileMenu(m, shown.get(i).f, this::rescanBig), this::showBig);
+        FrameLayout box = new FrameLayout(this);
+        box.addView(lv, new FrameLayout.LayoutParams(-1, -2));
+        in.addView(box, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (picking) {
+            in.addView(pickBottom(this::rescanBig), margins(-1, -2, 0, 8, 0, 12));
+        } else {
+            TextView foot = text(L.t("不含隐藏文件夹和 Android/data（系统不让看）"), 11.5f, MUTED);
+            foot.setGravity(Gravity.CENTER);
+            in.addView(foot, margins(-1, -2, 0, 8, 0, 14));
+        }
+        setScreen(col);
+    }
+
+    // ================= 页面：重复文件 =================
+
+    private void openDup() {
+        picking = false;
+        picked.clear();
+        if (dupData == null) dupFresh = false;
+        showDup();
+    }
+
+    private void showDup() {
+        screen = Screen.DUP;
+        closeMenuNow();
+        LinearLayout col = vertical();
+        LinearLayout bar = (LinearLayout) topBar(L.t("重复文件"), L.t("内容完全一样的文件"));
+        col.addView(bar);
+        if (!hasAllFiles()) {
+            col.addView(permissionCard(), margins(-1, -2, 16, 8, 16, 0));
+            setScreen(col);
+            return;
+        }
+        LinearLayout in = vertical();
+        in.setPadding(px(16), 0, px(16), 0);
+        col.addView(in, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        if (!dupFresh) {
+            dupFresh = true;
+            dupData = null;
+            dupStatus = L.t("正在列出文件…");
+            final int gen = ++dupGen;
+            final File root = Environment.getExternalStorageDirectory();
+            final long[] last = {0};
+            scanExec.execute(() -> {
+                if (gen != dupGen) return;
+                List<List<Storage.F>> r = Storage.duplicates(root, DUP_MIN, () -> gen != dupGen, (phase, done, total) -> {
+                    long now = SystemClock.uptimeMillis();
+                    if (now - last[0] < 250) return;
+                    last[0] = now;
+                    String st = phase == 0 ? L.f("正在列出文件… %d", done) : L.f("正在比对 %d / %d", done, total);
+                    ui.post(() -> {
+                        if (gen != dupGen) return;
+                        dupStatus = st;
+                        if (screen == Screen.DUP && waitText != null) waitText.setText(st);
+                    });
+                });
+                ui.post(() -> {
+                    if (gen != dupGen || r == null) return;
+                    dupData = r;
+                    if (screen == Screen.DUP) showDup();
+                });
+            });
+        }
+        List<List<Storage.F>> data = dupData;
+        if (data == null) {
+            in.addView(waiting(dupStatus), new LinearLayout.LayoutParams(-1, 0, 1));
+            TextView foot = text(L.t("第一次可能要一两分钟，文件多的话更久"), 11.5f, MUTED);
+            foot.setGravity(Gravity.CENTER);
+            in.addView(foot, margins(-1, -2, 0, 8, 0, 14));
+            setScreen(col);
+            return;
+        }
+        bar.addView(navText(L.t("重新扫描"), false, v -> {
+            dupFresh = false;
+            showDup();
+        }));
+        // 删掉或挪走的不再算
+        List<List<Storage.F>> groups = new ArrayList<>();
+        for (List<Storage.F> g : data) {
+            List<Storage.F> k = new ArrayList<>();
+            for (Storage.F x : g) if (x.f.exists()) k.add(x);
+            if (k.size() > 1) groups.add(k);
+        }
+        if (groups.isEmpty()) {
+            in.addView(emptyNote(R.drawable.ic_copy, L.t("没有发现重复文件"), L.t("只比较 16 KB 以上的文件，不含隐藏文件夹")),
+                    new LinearLayout.LayoutParams(-1, 0, 1));
+            setScreen(col);
+            return;
+        }
+        long save = Storage.wastedAll(groups);
+        in.addView(text(L.f("%d 组重复 · 只留一份可以省出 %s", groups.size(), fmtSize(save)), 12.5f, MUTED),
+                margins(-1, -2, 2, 2, 0, 10));
+
+        Set<Storage.F> keepers = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        List<Object> rows = new ArrayList<>();
+        for (List<Storage.F> g : groups) {
+            keepers.add(g.get(0));        // 每组最早的一份（已经按时间排好）
+            rows.add(g);
+            rows.addAll(g);
+        }
+        ListView lv = new ListView(this);
+        lv.setAdapter(new BaseAdapter() {
+            @Override
+            public int getCount() {
+                return rows.size();
+            }
+
+            @Override
+            public Object getItem(int i) {
+                return rows.get(i);
+            }
+
+            @Override
+            public long getItemId(int i) {
+                return i;
+            }
+
+            @Override
+            public int getViewTypeCount() {
+                return 2;
+            }
+
+            @Override
+            public int getItemViewType(int i) {
+                return rows.get(i) instanceof List ? 0 : 1;
+            }
+
+            @Override
+            public boolean isEnabled(int i) {
+                return getItemViewType(i) == 1;
+            }
+
+            @Override
+            public View getView(int i, View v, ViewGroup parent) {
+                Object o = rows.get(i);
+                if (o instanceof List) {
+                    List<?> g = (List<?>) o;
+                    TextView t = v instanceof TextView ? (TextView) v : text("", 12.5f, ACCENT);
+                    t.setPadding(px(16), px(i == 0 ? 12 : 18), px(16), px(4));
+                    t.setText(L.f("%d 份一样的 · 每份 %s", g.size(), fmtSize(((Storage.F) g.get(0)).size)));
+                    return t;
+                }
+                if (v == null) v = makeFileRow();
+                FileHolder h = (FileHolder) v.getTag();
+                Storage.F x = (Storage.F) o;
+                Entry e = new Entry(x.f, false, x.size, x.time);
+                h.entry = e;
+                bindIcon(h, e);
+                h.name.setText(x.f.getName());
+                boolean keep = keepers.contains(x);
+                File dir = x.f.getParentFile();
+                h.meta.setText((keep ? L.t("保留 · ") : "") + fmtDate(x.time) + (dir == null ? "" : " · " + displayPath(dir)));
+                h.meta.setTextColor(keep ? ACCENT : MUTED);
+                h.check.setVisibility(View.GONE);
+                h.more.setVisibility(View.VISIBLE);
+                h.more.setOnClickListener(m -> fileMenu(m, x.f, () -> showDup()));
+                boolean lastInGroup = i + 1 >= rows.size() || rows.get(i + 1) instanceof List;
+                h.line.setVisibility(lastInGroup ? View.INVISIBLE : View.VISIBLE);
+                return v;
+            }
+        });
+        lv.setDivider(null);
+        lv.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        lv.setBackground(glass(14));
+        lv.setClipToOutline(true);
+        lv.setOnItemClickListener((pa, v, pos, id) -> {
+            Object o = rows.get(pos);
+            if (o instanceof Storage.F) openFile(((Storage.F) o).f);
+        });
+        FrameLayout box = new FrameLayout(this);
+        box.addView(lv, new FrameLayout.LayoutParams(-1, -2));
+        in.addView(box, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        TextView clean = button(L.f("一键清理 · 省出 %s", fmtSize(save)), true);
+        clean.setOnClickListener(v -> dupCleanDialog(groups));
+        in.addView(clean, margins(-1, px(52), 0, 10, 0, 12));
+        setScreen(col);
+    }
+
+    private void dupCleanDialog(List<List<Storage.F>> groups) {
+        List<File> del = new ArrayList<>();
+        long bytes = 0;
+        for (List<Storage.F> g : groups) {
+            for (int i = 1; i < g.size(); i++) {
+                del.add(g.get(i).f);
+                bytes += g.get(i).size;
+            }
+        }
+        if (del.isEmpty()) return;
+        new AlertDialog.Builder(this)
+                .setTitle(L.t("一键清理重复文件"))
+                .setMessage(L.f("每组保留最早的一份，其余 %d 个文件（%s）放进「最近删除」，30 天内可以恢复。", del.size(), fmtSize(bytes)))
+                .setPositiveButton(L.t("清理"), (d, w) -> moveToTrash(del, false, this::showDup))
+                .setNegativeButton(L.t("取消"), null)
+                .show();
+    }
+
+    // ================= 桌面快捷方式 =================
+
+    private void updateShortcuts() {
+        try {
+            android.content.pm.ShortcutManager sm = getSystemService(android.content.pm.ShortcutManager.class);
+            if (sm == null) return;
+            List<android.content.pm.ShortcutInfo> l = new ArrayList<>();
+            l.add(shortcut("trash", L.t("最近删除"), R.drawable.ic_trash, 0xFF8A877F));
+            l.add(shortcut("social", L.t("社交文件"), R.drawable.ic_chat, 0xFF3FA36B));
+            l.add(shortcut("big", L.t("大文件"), R.drawable.ic_bars, 0xFF4F7FD9));
+            l.add(shortcut("dup", L.t("重复文件"), R.drawable.ic_copy, 0xFF9A6FD0));
+            int max = sm.getMaxShortcutCountPerActivity();
+            sm.setDynamicShortcuts(max > 0 && l.size() > max ? l.subList(0, max) : l);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private android.content.pm.ShortcutInfo shortcut(String id, String label, int icon, int color) {
+        Intent i = new Intent(this, MainActivity.class).setAction(ACTION_GO).putExtra("go", id);
+        int size = 216;   // 自适应图标的画布，中间三分之一多一点放图案
+        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c = new android.graphics.Canvas(bmp);
+        c.drawColor(color);
+        android.graphics.drawable.Drawable d = getDrawable(icon).mutate();
+        d.setTint(Color.WHITE);
+        int g = 84, o = (size - g) / 2;
+        d.setBounds(o, o, o + g, o + g);
+        d.draw(c);
+        return new android.content.pm.ShortcutInfo.Builder(this, id)
+                .setShortLabel(label)
+                .setIcon(android.graphics.drawable.Icon.createWithAdaptiveBitmap(bmp))
+                .setIntent(i)
+                .build();
+    }
+
+
     // ================= 页面：设置 =================
 
     /** 0 跟随系统，1 简体中文，2 English */
@@ -2631,6 +3219,7 @@ public class MainActivity extends Activity {
             prefs.edit().putString("language", old == 1 ? "zh" : old == 2 ? "en" : "").remove("lang").apply();
         }
         L.set(prefs.getString("language", ""));
+        updateShortcuts();   // 快捷方式的名字跟着语言变
     }
 
     private boolean mascotOn() {
@@ -2973,7 +3562,8 @@ public class MainActivity extends Activity {
         screen = Screen.ARCHIVE;
         closeMenuNow();
         LinearLayout col = vertical();
-        col.addView(topBar(archName, null));
+        LinearLayout bar = (LinearLayout) topBar(archName, null);
+        col.addView(bar);
 
         int files = 0;
         boolean enc = false;
@@ -2987,7 +3577,30 @@ public class MainActivity extends Activity {
             int slash = p.lastIndexOf('/');
             String fname = slash >= 0 ? p.substring(slash + 1) : p;
             String parent = slash >= 0 ? p.substring(0, slash) : "";
-            rows.add(new Row(iconFor(fname, false), fname, parent, it.size >= 0 ? fmtSize(it.size) : "", null));
+            rows.add(new Row(iconFor(fname, false), fname, parent, it.size >= 0 ? fmtSize(it.size) : "", it));
+        }
+        final ListView[] lvRef = new ListView[1];
+        if (!rows.isEmpty()) {
+            if (archPicking) {
+                bar.addView(navText(L.t("全选"), false, v -> {
+                    if (archPicked.size() == rows.size()) archPicked.clear();
+                    else for (Row r : rows) archPicked.add(((Archives.Item) r.tag).path);
+                    if (lvRef[0] != null) ((BaseAdapter) lvRef[0].getAdapter()).notifyDataSetChanged();
+                    if (archPickUi != null) archPickUi.run();
+                }));
+                bar.addView(navText(L.t("完成"), true, v -> {
+                    archPicking = false;
+                    archPicked.clear();
+                    keepScroll = scrollOf(lvRef[0]);
+                    showArchive();
+                }));
+            } else {
+                bar.addView(navText(L.t("选择"), false, v -> {
+                    archPicking = true;
+                    keepScroll = scrollOf(lvRef[0]);
+                    showArchive();
+                }));
+            }
         }
         if (password != null) enc = true;
         StringBuilder meta = new StringBuilder(Archives.label(archKind));
@@ -3009,17 +3622,40 @@ public class MainActivity extends Activity {
             w.setBackground(round(0x1FFF6B5E, 10, 0));
             col.addView(w, margins(-1, -2, 16, 0, 16, 10));
         }
+        TextView hint = text("", 12.5f, ACCENT);
+        if (archPicking) col.addView(hint, margins(-1, -2, 20, 0, 20, 8));
 
         if (rows.isEmpty()) {
             TextView empty = text(L.t("压缩包里是空的"), 14, MUTED);
             empty.setGravity(Gravity.CENTER);
             col.addView(empty, new LinearLayout.LayoutParams(-1, 0, 1));
         } else {
-            ListView lv = list(rows, null, null);
+            ListView lv = list(rows, r -> {
+                Archives.Item it = (Archives.Item) r.tag;
+                if (archPicking) {
+                    if (!archPicked.remove(it.path)) archPicked.add(it.path);
+                    ((BaseAdapter) lvRef[0].getAdapter()).notifyDataSetChanged();
+                    if (archPickUi != null) archPickUi.run();
+                } else {
+                    openItem(it, r.title);
+                }
+            }, r -> {
+                if (archPicking) return;
+                archPicking = true;
+                archPicked.add(((Archives.Item) r.tag).path);
+                keepScroll = scrollOf(lvRef[0]);
+                showArchive();
+            }, r -> archPicking ? archPicked.contains(((Archives.Item) r.tag).path) : null);
+            lvRef[0] = lv;
+            if (keepScroll != null) {
+                lv.setSelectionFromTop(keepScroll[0], keepScroll[1]);
+                keepScroll = null;
+            }
             col.addView(lv, margins(-1, 0, 16, 0, 16, 0, 1));
         }
 
         // 从文件管理里打开的压缩包：可以直接解压到它所在的文件夹
+        List<TextView> goes = new ArrayList<>();
         File here = !archTemp && archFile != null ? archFile.getParentFile() : null;
         if (here != null && !here.equals(outputRoot())) {
             TextView where = text(L.t("当前文件夹：") + displayPath(here), 12, MUTED);
@@ -3033,12 +3669,217 @@ public class MainActivity extends Activity {
             goDl.setOnClickListener(v -> startExtract(outputRoot()));
             col.addView(hereFirst ? goHere : goDl, margins(-1, px(54), 16, 8, 16, 0));
             col.addView(hereFirst ? goDl : goHere, margins(-1, px(48), 16, 10, 16, 12));
+            goes.add(goHere);
+            goes.add(goDl);
         } else {
             TextView go = button(L.t("解压到 Download/启封"), true);
             go.setOnClickListener(v -> startExtract(outputRoot()));
             col.addView(go, margins(-1, px(54), 16, 12, 16, 12));
+            goes.add(go);
         }
+        archPickUi = () -> {
+            int n = archPicked.size();
+            hint.setText(n == 0 ? L.t("点文件勾选，只解压需要的") : L.f("已选 %d 个 · 只解压选中的", n));
+            boolean ok = !archPicking || n > 0;
+            for (TextView b : goes) {
+                b.setEnabled(ok);
+                b.setAlpha(ok ? 1f : 0.4f);
+            }
+        };
+        archPickUi.run();
         setScreen(col);
+    }
+
+    /** 默认解压到哪：设置里选的「压缩包旁边」只对文件管理里打开的压缩包有效。 */
+    private File defaultOut() {
+        File here = !archTemp && archFile != null ? archFile.getParentFile() : null;
+        if (here != null && !here.equals(outputRoot()) && prefs.getBoolean("extractHere", true)) return here;
+        return outputRoot();
+    }
+
+    private static String extOf(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT);
+    }
+
+    /** 点压缩包里的一个文件：图片、文字直接看；别的问一下怎么办。 */
+    private void openItem(Archives.Item it, String fname) {
+        String ext = extOf(fname);
+        if (IMG_EXT.contains(ext)) {
+            extractOne(it, f -> showImage(f, fname));
+            return;
+        }
+        if (TXT_EXT.contains(ext)) {
+            extractOne(it, f -> showText(f, fname));
+            return;
+        }
+        String[] acts = {L.t("用其他应用打开"), L.t("只解压这一个")};
+        new AlertDialog.Builder(this)
+                .setTitle(fname)
+                .setItems(acts, (d, w) -> {
+                    if (w == 0) {
+                        extractOne(it, this::openExternal);
+                    } else {
+                        archPicking = true;
+                        archPicked.clear();
+                        archPicked.add(it.path);
+                        showArchive();
+                        startExtract(defaultOut());
+                    }
+                })
+                .setNegativeButton(L.t("取消"), null)
+                .show();
+    }
+
+    /** 只把压缩包里的这一个文件解到 App 缓存（看完不用管，下次打开 App 自动清掉）。 */
+    private void extractOne(Archives.Item it, Consumer<File> done) {
+        if (archFile == null) return;
+        if (it.encrypted && password == null) {
+            askPassword(false, () -> extractOne(it, done), null);
+            return;
+        }
+        long free = getCacheDir().getUsableSpace();
+        if (it.size > 0 && free > 0 && it.size > free - KEEP_FREE) {
+            alert(L.t("手机空间不够"), L.t("解压后大约要 ") + fmtSize(it.size) + L.t("，手机只剩 ") + fmtSize(free)
+                    + L.t(" 可用（还要给系统留一点）。\n\n先清理一些空间再解压。"));
+            return;
+        }
+        final File f = archFile;
+        final String name = archName;
+        final Archives.Kind k = archKind;
+        final char[] pw = password;
+        final File dir = new File(getCacheDir(), "in_pv");
+        cancel = false;
+        showWorking(L.t("正在读取…"), true);
+        exec.execute(() -> {
+            final long[] since = {0};
+            final boolean[] low = {false};
+            Archives.Progress p = new Archives.Progress() {
+                @Override
+                public boolean cancelled() {
+                    return cancel || low[0];
+                }
+
+                @Override
+                public void onFile(String n) {
+                }
+
+                @Override
+                public void onBytes(long n) {
+                    since[0] += n;
+                    if (since[0] >= 32L * 1024 * 1024) {   // 大小可能是假的：边解边看剩余空间
+                        since[0] = 0;
+                        long left = dir.getUsableSpace();
+                        if (left > 0 && left < KEEP_FREE) low[0] = true;
+                    }
+                }
+            };
+            try {
+                FileOps.deleteRecursive(dir);
+                if (!dir.mkdirs() && !dir.isDirectory()) throw new Archives.FriendlyException(L.t("建不了文件夹：") + dir.getName());
+                try (Archives.Engine e = Archives.open(f, name, k, pw)) {
+                    e.only = it.path::equals;
+                    e.extract(dir, p);
+                }
+                File out = Archives.resolve(dir, it.path);
+                ui.post(() -> {
+                    hideWorking();
+                    if (out != null && out.isFile()) done.accept(out);
+                    else toast(L.t("打不开这个文件"));
+                });
+            } catch (Archives.NeedPasswordException ne) {
+                ui.post(() -> {
+                    hideWorking();
+                    askPassword(ne.wrong, () -> extractOne(it, done), null);
+                });
+            } catch (Throwable t) {
+                FileOps.deleteRecursive(dir);
+                final boolean wasLow = low[0];
+                ui.post(() -> {
+                    hideWorking();
+                    if (wasLow) alert(L.t("手机空间不够"), L.t("手机存储空间不够了，清理一些再试。"));
+                    else if (Archives.findCancel(t) != null) toast(L.t("已取消"));
+                    else alert(L.t("打不开这个文件"), describe(t));
+                });
+            }
+        });
+    }
+
+    private void showImage(File f, String title) {
+        android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        android.graphics.BitmapFactory.decodeFile(f.getPath(), o);
+        int max = 2048, sample = 1;
+        while (o.outWidth / sample > max || o.outHeight / sample > max) sample *= 2;
+        android.graphics.BitmapFactory.Options o2 = new android.graphics.BitmapFactory.Options();
+        o2.inSampleSize = sample;
+        Bitmap b = android.graphics.BitmapFactory.decodeFile(f.getPath(), o2);
+        if (b == null) {
+            toast(L.t("打不开这个文件"));
+            return;
+        }
+        android.app.Dialog d = new android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        FrameLayout box = new FrameLayout(this);
+        box.setBackgroundColor(0xF5000000);
+        ImageView iv = new ImageView(this);
+        iv.setImageBitmap(b);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        box.addView(iv, new FrameLayout.LayoutParams(-1, -1));
+        TextView t = text(title, 13, 0xCCFFFFFF);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        t.setPadding(px(18), px(36), px(18), px(12));
+        box.addView(t, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+        box.setOnClickListener(v -> d.dismiss());
+        d.setContentView(box);
+        d.show();
+    }
+
+    static final int TEXT_PREVIEW = 256 * 1024;
+
+    private void showText(File f, String title) {
+        byte[] buf = new byte[TEXT_PREVIEW];
+        int n = 0;
+        try (java.io.InputStream in = new java.io.FileInputStream(f)) {
+            int r;
+            while (n < buf.length && (r = in.read(buf, n, buf.length - n)) > 0) n += r;
+        } catch (IOException e) {
+            toast(L.t("读不到这个文件"));
+            return;
+        }
+        boolean more = f.length() > n;
+        String s = decodeText(buf, n, more);
+        if (more) s += "\n\n" + L.t("……（只显示前 256 KB）");
+        ScrollView sv = new ScrollView(this);
+        TextView tv = text(s, 13, INK);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(px(22), px(8), px(22), px(8));
+        sv.addView(tv);
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(sv)
+                .setPositiveButton(L.t("好"), null)
+                .show();
+    }
+
+    /** 先当 UTF-8，不对就当 GBK（Windows 中文记事本存的）。 */
+    static String decodeText(byte[] b, int n, boolean cut) {
+        int start = n >= 3 && (b[0] & 0xFF) == 0xEF && (b[1] & 0xFF) == 0xBB && (b[2] & 0xFF) == 0xBF ? 3 : 0;
+        int end = n;
+        if (cut) {   // 截断处可能切在半个字上
+            int k = end;
+            while (k > start && end - k < 4 && (b[k - 1] & 0xC0) == 0x80) k--;
+            if (k > start && (b[k - 1] & 0xC0) == 0xC0) end = k - 1;
+        }
+        try {
+            return java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(b, start, end - start)).toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            return new String(b, 0, n, java.nio.charset.Charset.forName("GBK"));
+        }
     }
 
     private Uri uriFor(File f) {
@@ -3203,6 +4044,12 @@ public class MainActivity extends Activity {
     }
 
     private ListView list(List<Row> rows, Consumer<Row> onClick, Consumer<Row> onLong) {
+        return list(rows, onClick, onLong, null);
+    }
+
+    /** checked 返回 null 表示这一行不显示勾选框。 */
+    private ListView list(List<Row> rows, Consumer<Row> onClick, Consumer<Row> onLong,
+                          java.util.function.Function<Row, Boolean> checked) {
         ListView lv = new ListView(this);
         lv.setAdapter(new BaseAdapter() {
             @Override
@@ -3225,7 +4072,14 @@ public class MainActivity extends Activity {
                 if (v == null) v = makeRowView();
                 Holder h = (Holder) v.getTag();
                 Row r = rows.get(i);
-                h.icon.setText(r.icon);
+                Boolean on = checked == null ? null : checked.apply(r);
+                if (on == null) {
+                    h.icon.setText(r.icon);
+                    h.icon.setTextColor(INK);
+                } else {
+                    h.icon.setText(on ? "✓" : "○");
+                    h.icon.setTextColor(on ? ACCENT : MUTED);
+                }
                 h.title.setText(r.title);
                 h.sub.setText(r.sub);
                 h.sub.setVisibility(TextUtils.isEmpty(r.sub) ? View.GONE : View.VISIBLE);
@@ -3565,7 +4419,7 @@ public class MainActivity extends Activity {
 
     private void cleanCache() {
         File[] fs = getCacheDir().listFiles();
-        if (fs != null) for (File f : fs) if (f.getName().startsWith("in_")) f.delete();
+        if (fs != null) for (File f : fs) if (f.getName().startsWith("in_")) FileOps.deleteRecursive(f);
     }
 
     static String fmtDate(long t) {
