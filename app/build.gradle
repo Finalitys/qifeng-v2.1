@@ -14,7 +14,7 @@ android {
             abiFilters 'arm64-v8a', 'armeabi-v7a'
         }
     }
-    // 两个版本：oss = 开源版（没有吉祥物）；personal = 自用版（带小克）。
+    // 两个版本：oss = 开源版（没有吉祥物）；personal = 自用版（带吉祥物）。
     // src/personal 不上传到 GitHub，别人下载代码时没有这个文件夹，就只编开源版。
     flavorDimensions = ["edition"]
     productFlavors {
