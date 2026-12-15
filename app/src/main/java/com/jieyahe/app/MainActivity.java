@@ -94,16 +94,47 @@ import java.util.function.Consumer;
 
 public class MainActivity extends Activity {
 
-    // 深色暖色调配色
-    static final int BG = 0xFF1F1E1D;        // 深色底
-    static final int SHEET = 0xFF2A2927;     // 弹出卡片
-    static final int MENU = 0xF52C2B29;      // 菜单（略透）
-    static final int LINE = 0x14FFFFFF;      // 分割线
-    static final int ACCENT = 0xFFD97757;    // 陶土橙
+    // 配色：深色（默认）和浅色两套，打开 App 时按设置选一套
+    static boolean DARK = true;
+    static int BG, SHEET, MENU, LINE, ACCENT, INK, MUTED, RED;
     static final int ON_ACCENT = 0xFFFFFFFF;
-    static final int INK = 0xFFF0EEE6;       // 主文字
-    static final int MUTED = 0xFF9C988E;     // 次要文字
-    static final int RED = 0xFFFF6B5E;       // 删除
+
+    static {
+        palette(true);
+    }
+
+    static void palette(boolean dark) {
+        DARK = dark;
+        if (dark) {
+            BG = 0xFF1F1E1D;        // 深色底
+            SHEET = 0xFF2A2927;     // 弹出卡片
+            MENU = 0xF52C2B29;      // 菜单（略透）
+            LINE = 0x14FFFFFF;      // 分割线
+            ACCENT = 0xFFD97757;    // 陶土橙
+            INK = 0xFFF0EEE6;       // 主文字
+            MUTED = 0xFF9C988E;     // 次要文字
+            RED = 0xFFFF6B5E;       // 删除
+        } else {
+            BG = 0xFFF4F3EE;        // 暖白底
+            SHEET = 0xFFFFFFFF;
+            MENU = fg(0xF7);
+            LINE = 0x1A000000;
+            ACCENT = 0xFFC96442;    // 陶土橙（深一点，白底上看得清）
+            INK = 0xFF1F1E1D;
+            MUTED = 0xFF73706A;
+            RED = 0xFFE0443A;
+        }
+    }
+
+    /** 叠在底色上的一层：深色模式是白色，浅色模式是黑色。a = 透明度。 */
+    static int fg(int a) {
+        return (a << 24) | (DARK ? 0xFFFFFF : 0x000000);
+    }
+
+    /** 主文字颜色，带透明度。 */
+    static int ink(int a) {
+        return (a << 24) | (INK & 0xFFFFFF);
+    }
 
     static final int REQ_PICK = 1;
     static final int REQ_PERM = 2;
@@ -262,8 +293,11 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle state) {
-        super.onCreate(state);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        palette(wantDark());
+        setTheme(DARK ? R.style.AppTheme : R.style.AppTheme_Light);
+        super.onCreate(state);
+        installCrashLog();
         applyLang();
         dp = getResources().getDisplayMetrics().density;
         root = new FrameLayout(this);
@@ -293,13 +327,118 @@ public class MainActivity extends Activity {
         listExec.execute(() -> trash.purgeExpired(System.currentTimeMillis()));   // 超过 30 天的彻底删掉
         cleanCache();
         showHome();
-        handleIntent(getIntent());
+        if (state != null && state.getBoolean("inSettings")) {
+            showSettings();   // 换了外观，回到设置页
+        } else {
+            handleIntent(getIntent());
+            checkLastCrash();
+        }
+    }
+
+    /** 外观：dark（默认）/ light / system（跟随系统）。 */
+    private boolean wantDark() {
+        String t = prefs.getString("theme", "dark");
+        if (t.equals("light")) return false;
+        if (t.equals("system")) {
+            return (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                    == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        }
+        return true;
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration c) {
+        super.onConfigurationChanged(c);
+        // 跟随系统时，系统切换深浅色就重新画一遍界面（正在干活时先不打断，下次打开再换）
+        if (!busy && wantDark() != DARK) recreate();
+    }
+
+    // ================= 闪退记录（只在手机里，最少够用） =================
+
+    private static boolean crashInstalled;
+
+    private File crashDir() {
+        return new File(getFilesDir(), "crash");
+    }
+
+    private String versionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "?";
+        }
+    }
+
+    /** 闪退时把出错的代码位置记到手机里，然后照常交给系统处理。 */
+    private void installCrashLog() {
+        final File dir = crashDir();
+        listExec.execute(() -> CrashLog.prune(dir, System.currentTimeMillis()));
+        if (crashInstalled) return;
+        crashInstalled = true;
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        final String ver = versionName();
+        final android.content.SharedPreferences sp = prefs;   // 不抓着 Activity，免得内存泄漏
+        Thread.setDefaultUncaughtExceptionHandler((th, e) -> {
+            try {
+                if (sp.getBoolean("crashLog", true)) {
+                    long now = System.currentTimeMillis();
+                    CrashLog.save(dir, CrashLog.format(e, ver, Build.VERSION.SDK_INT, now), now);
+                }
+            } catch (Throwable ignored) {
+            }
+            if (prev != null) prev.uncaughtException(th, e);
+            else System.exit(2);
+        });
+    }
+
+    /** 上次闪退了：轻轻提一句，告诉用户记录在哪。 */
+    private void checkLastCrash() {
+        long t = CrashLog.newest(crashDir());
+        if (t <= prefs.getLong("crashSeen", 0)) return;
+        prefs.edit().putLong("crashSeen", t).apply();
+        new AlertDialog.Builder(this)
+                .setTitle(L.t("启封上次意外退出了"))
+                .setMessage(L.t("已经在手机里记下出错的代码位置（不含文件名和个人信息）。在「设置 → 闪退记录」里可以复制，发给开发者帮忙修复。"))
+                .setPositiveButton(L.t("查看"), (d, w) -> showCrashLogs())
+                .setNegativeButton(L.t("知道了"), null)
+                .show();
+    }
+
+    private void showCrashLogs() {
+        final File dir = crashDir();
+        String all = CrashLog.readAll(dir);
+        if (all.isEmpty()) {
+            toast(L.t("没有闪退记录"));
+            return;
+        }
+        TextView t = text(all, 11, INK);
+        t.setTypeface(Typeface.MONOSPACE);
+        t.setTextIsSelectable(true);
+        t.setPadding(px(20), px(6), px(20), px(6));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(t);
+        new AlertDialog.Builder(this)
+                .setTitle(L.t("闪退记录"))
+                .setView(sv)
+                .setPositiveButton(L.t("复制"), (d, w) -> {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText(L.t("闪退记录"), all));
+                    toast(L.t("已复制，可以粘贴发给开发者"));
+                })
+                .setNeutralButton(L.t("删除"), (d, w) -> {
+                    CrashLog.clear(dir);
+                    toast(L.t("已删除"));
+                    if (screen == Screen.SETTINGS) showSettings();
+                })
+                .setNegativeButton(L.t("关闭"), null)
+                .show();
     }
 
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         if (cameraFile != null) out.putString("camera", cameraFile.getAbsolutePath());   // 拍照时 App 可能被系统回收
+        out.putBoolean("inSettings", screen == Screen.SETTINGS);
     }
 
     @Override
@@ -398,12 +537,16 @@ public class MainActivity extends Activity {
             WindowInsetsController c = w.getInsetsController();
             if (c != null) {
                 int f = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                c.setSystemBarsAppearance(0, f); // 深色底配浅色状态栏图标
+                c.setSystemBarsAppearance(DARK ? 0 : f, f); // 深色底配浅色图标，浅色底配深色图标
             }
             w.setNavigationBarColor(Color.TRANSPARENT);
         } else {
             int f = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                     | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+            if (!DARK) {
+                f |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= 27) f |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            }
             if (Build.VERSION.SDK_INT >= 27) {
                 w.setNavigationBarColor(Color.TRANSPARENT);
             } else {
@@ -1098,14 +1241,14 @@ public class MainActivity extends Activity {
         LinearLayout big = vertical();
         big.setGravity(Gravity.CENTER);
         big.setPadding(px(16), px(18), px(16), px(18));
-        big.setBackground(ripple(new GlassDrawable(px(24), Math.max(1f, dp), 0x4DD97757, 0x1AD97757), 0x22FFFFFF));
+        big.setBackground(ripple(new GlassDrawable(px(24), Math.max(1f, dp), 0x4DD97757, 0x1AD97757), fg(0x22)));
         big.setClickable(true);
         ImageView plus = icon(R.drawable.ic_plus, ON_ACCENT, 50);
         plus.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         plus.setPadding(px(13), px(13), px(13), px(13));
         GradientDrawable dot = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xFFE8906F, ACCENT});
         dot.setShape(GradientDrawable.OVAL);
-        dot.setStroke(Math.max(1, px(0.8f)), 0x40FFFFFF);
+        dot.setStroke(Math.max(1, px(0.8f)), fg(0x40));
         plus.setBackground(dot);
         plus.setElevation(px(6));
         big.addView(plus);
@@ -1113,7 +1256,7 @@ public class MainActivity extends Activity {
         bt.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         bt.setGravity(Gravity.CENTER);
         big.addView(bt, margins(-1, -2, 0, 12, 0, 0));
-        TextView bs = text(L.t("从手机文件里挑一个"), 13, 0xCCF0EEE6);
+        TextView bs = text(L.t("从手机文件里挑一个"), 13, ink(0xCC));
         bs.setGravity(Gravity.CENTER);
         big.addView(bs, margins(-1, -2, 0, 3, 0, 0));
         big.setOnClickListener(v -> pickFile());
@@ -1169,7 +1312,7 @@ public class MainActivity extends Activity {
         LinearLayout t = new LinearLayout(this);
         t.setGravity(Gravity.CENTER_VERTICAL);
         t.setPadding(px(12), px(12), px(10), px(12));
-        t.setBackground(ripple(glass(16), 0x1AFFFFFF));
+        t.setBackground(ripple(glass(16), fg(0x1A)));
         t.setClickable(true);
         t.setOnClickListener(v -> click.run());
         pressable(t);
@@ -1281,7 +1424,7 @@ public class MainActivity extends Activity {
         r.setGravity(Gravity.CENTER_VERTICAL);
         r.setPadding(px(14), px(11), px(12), px(11));
         r.setMinimumHeight(px(62));
-        r.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), 0x14FFFFFF));
+        r.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), fg(0x14)));
         r.setClickable(true);
         r.setOnClickListener(v -> click.run());
         r.addView(badge(icon, color, 32));
@@ -1291,7 +1434,7 @@ public class MainActivity extends Activity {
         if (used != null) {
             // 容量条
             LinearLayout bar = new LinearLayout(this);
-            bar.setBackground(round(0x24FFFFFF, 2, 0));
+            bar.setBackground(round(fg(0x24), 2, 0));
             bar.setClipToOutline(true);
             View fill = new View(this);
             fill.setBackground(round(ACCENT, 2, 0));
@@ -1303,7 +1446,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
         lp.leftMargin = px(12);
         r.addView(c, lp);
-        r.addView(icon(R.drawable.ic_chevron_right, 0x66F0EEE6, 18));
+        r.addView(icon(R.drawable.ic_chevron_right, ink(0x66), 18));
         return r;
     }
 
@@ -1458,7 +1601,7 @@ public class MainActivity extends Activity {
 
         // 排序：苹果风格的分段按钮
         fmSegments = new LinearLayout(this);
-        fmSegments.setBackground(round(0x1AFFFFFF, 10, 0));
+        fmSegments.setBackground(round(fg(0x1A), 10, 0));
         fmSegments.setPadding(px(2), px(2), px(2), px(2));
         for (int i = 0; i < SORTS.length; i++) {
             final int m = i;
@@ -1479,7 +1622,7 @@ public class MainActivity extends Activity {
         if (!hasAllFiles() && !fmRoot.equals(out)) {
             TextView warn = text(L.t("还没开启「所有文件访问权限」，这里可能看不全。点这里去开启 ›"), 12.5f, ACCENT);
             warn.setPadding(px(12), px(9), px(12), px(9));
-            warn.setBackground(ripple(round(0x1FD97757, 10, 0), 0x22FFFFFF));
+            warn.setBackground(ripple(round(0x1FD97757, 10, 0), fg(0x22)));
             warn.setClickable(true);
             warn.setOnClickListener(v -> askAllFiles());
             col.addView(warn, margins(-1, -2, 0, 0, 0, 10));
@@ -1524,7 +1667,7 @@ public class MainActivity extends Activity {
             fmShown.clear();
             LinearLayout empty = vertical();
             empty.setGravity(Gravity.CENTER);
-            empty.addView(icon(R.drawable.ic_folder, 0x55F0EEE6, 54));
+            empty.addView(icon(R.drawable.ic_folder, ink(0x55), 54));
             TextView et = text(list == null ? L.t("这个文件夹打不开\n（系统不让访问，或者没有权限）") : L.t("空文件夹\n点右下角 ＋ 可以新建或导入"), 14, MUTED);
             et.setGravity(Gravity.CENTER);
             et.setLineSpacing(px(3), 1f);
@@ -1571,7 +1714,7 @@ public class MainActivity extends Activity {
             boolean on = i == sortMode;
             s.setTextColor(on ? INK : MUTED);
             s.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            s.setBackground(on ? round(0x3DFFFFFF, 8, 0) : null);
+            s.setBackground(on ? round(fg(0x3D), 8, 0) : null);
         }
     }
 
@@ -1580,13 +1723,13 @@ public class MainActivity extends Activity {
         box.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout cap = new LinearLayout(this);
         cap.setGravity(Gravity.CENTER_VERTICAL);
-        cap.setBackground(round(0x1FFFFFFF, 10, 0));
+        cap.setBackground(round(fg(0x1F), 10, 0));
         cap.setPadding(px(10), 0, px(8), 0);
         cap.addView(icon(R.drawable.ic_search, MUTED, 18));
         EditText et = new EditText(this);
         et.setBackground(null);
         et.setHint(L.t("搜索这个文件夹"));
-        et.setHintTextColor(0x88F0EEE6);
+        et.setHintTextColor(ink(0x88));
         et.setTextColor(INK);
         et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         et.setSingleLine(true);
@@ -1668,7 +1811,7 @@ public class MainActivity extends Activity {
 
     private View selectionBar() {
         fmBar = new LinearLayout(this);
-        fmBar.setBackground(round(MENU, 18, 0x24FFFFFF));
+        fmBar.setBackground(round(MENU, 18, fg(0x24)));
         fmBar.setElevation(px(10));
         fmBar.setPadding(px(4), px(6), px(4), px(6));
         fmBar.addView(barButton(R.drawable.ic_compress, L.t("压缩"), INK, () -> compressDialog(new ArrayList<>(selected))), new LinearLayout.LayoutParams(0, -2, 1));
@@ -1684,7 +1827,7 @@ public class MainActivity extends Activity {
         b.setGravity(Gravity.CENTER);
         b.setPadding(0, px(6), 0, px(4));
         GradientDrawable shape = round(Color.TRANSPARENT, 12, 0);
-        b.setBackground(ripple(shape, 0x1AFFFFFF));
+        b.setBackground(ripple(shape, fg(0x1A)));
         b.setClickable(true);
         b.setOnClickListener(v -> click.run());
         b.addView(icon(icon, color, 22));
@@ -1725,7 +1868,7 @@ public class MainActivity extends Activity {
                 GradientDrawable c = new GradientDrawable();
                 c.setShape(GradientDrawable.OVAL);
                 c.setColor(on ? ACCENT : Color.TRANSPARENT);
-                c.setStroke(px(1.5f), on ? ACCENT : 0x66F0EEE6);
+                c.setStroke(px(1.5f), on ? ACCENT : ink(0x66));
                 h.check.setBackground(c);
                 h.check.setText(on ? "✓" : "");
             }
@@ -1800,7 +1943,7 @@ public class MainActivity extends Activity {
     private void showThumb(ImageView v, Bitmap b) {
         v.setImageBitmap(b);
         v.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        v.setBackground(round(0x22FFFFFF, 8, 0));
+        v.setBackground(round(fg(0x22), 8, 0));
         v.setClipToOutline(true);
     }
 
@@ -1870,7 +2013,7 @@ public class MainActivity extends Activity {
         GradientDrawable oval = new GradientDrawable();
         oval.setShape(GradientDrawable.OVAL);
         oval.setColor(Color.TRANSPARENT);
-        h.more.setBackground(ripple(oval, 0x22FFFFFF));
+        h.more.setBackground(ripple(oval, fg(0x22)));
         h.more.setClickable(true);
         h.more.setFocusable(false);
         h.more.setOnClickListener(v -> {
@@ -1883,7 +2026,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, Math.max(1, px(0.6f)));
         llp.leftMargin = px(64);
         outer.addView(h.line, llp);
-        outer.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), 0x14FFFFFF));
+        outer.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), fg(0x14)));
         outer.setTag(h);
         return outer;
     }
@@ -1943,7 +2086,7 @@ public class MainActivity extends Activity {
     private void showMenu(View anchor, String title, List<Item> items) {
         FrameLayout layer = newLayer(0x66000000);
         LinearLayout card = vertical();
-        card.setBackground(round(MENU, 14, 0x1FFFFFFF));
+        card.setBackground(round(MENU, 14, fg(0x1F)));
         card.setElevation(px(18));
         card.setClipToOutline(true);
         card.setClickable(true);
@@ -1998,7 +2141,7 @@ public class MainActivity extends Activity {
         r.setGravity(Gravity.CENTER_VERTICAL);
         r.setPadding(px(16), 0, px(14), 0);
         r.setMinimumHeight(px(46));
-        r.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), 0x1FFFFFFF));
+        r.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), fg(0x1F)));
         int color = it.danger ? RED : INK;
         TextView t = text(it.label, 16, color);
         r.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
@@ -2018,7 +2161,7 @@ public class MainActivity extends Activity {
         GradientDrawable oval = new GradientDrawable();
         oval.setShape(GradientDrawable.OVAL);
         oval.setColor(ACCENT);
-        f.setBackground(ripple(oval, 0x33FFFFFF));
+        f.setBackground(ripple(oval, fg(0x33)));
         f.setElevation(px(8));
         f.setClickable(true);
         f.setContentDescription(L.t("新建"));
@@ -2050,15 +2193,15 @@ public class MainActivity extends Activity {
             r.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
             TextView label = text(it.label, 15, INK);
             label.setPadding(px(14), px(8), px(14), px(8));
-            label.setBackground(round(MENU, 12, 0x1FFFFFFF));
+            label.setBackground(round(MENU, 12, fg(0x1F)));
             label.setElevation(px(4));
             r.addView(label);
             ImageView ic = icon(it.icon, INK, 22);
             ic.setScaleType(ImageView.ScaleType.CENTER);
             GradientDrawable o = new GradientDrawable();
             o.setShape(GradientDrawable.OVAL);
-            o.setColor(0xFF3A3936);
-            o.setStroke(Math.max(1, px(0.8f)), 0x24FFFFFF);
+            o.setColor(DARK ? 0xFF3A3936 : 0xFFFFFFFF);
+            o.setStroke(Math.max(1, px(0.8f)), fg(0x24));
             ic.setBackground(o);
             ic.setElevation(px(4));
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(px(48), px(48));
@@ -2236,11 +2379,32 @@ public class MainActivity extends Activity {
         EditText name = field(L.t("压缩包名字"), false);
         name.setText(base + ".zip");
         name.setSelection(0, base.length());
-        box.addView(name);
         EditText pw = field(L.t("密码（不填就不加密）"), true);
-        box.addView(pw, margins(-1, -2, 0, 6, 0, 0));
-        TextView note = text(L.t("会压缩成 zip，电脑和手机都能打开。设了密码就用 AES-256 加密，WinRAR、7-Zip 都能解。"), 12, MUTED);
+        TextView note = text("", 12, MUTED);
         note.setLineSpacing(px(2), 1f);
+        final boolean[] seven = {false};
+        FrameLayout segBox = new FrameLayout(this);
+        Runnable[] fmt = new Runnable[1];
+        fmt[0] = () -> {
+            segBox.removeAllViews();
+            segBox.addView(segmented(new String[]{"zip", "7z"}, seven[0] ? 1 : 0, i -> {
+                if (seven[0] == (i == 1)) return;
+                seven[0] = i == 1;
+                String cur = name.getText().toString();
+                String low = cur.toLowerCase(Locale.ROOT);
+                if (seven[0] && low.endsWith(".zip")) name.setText(cur.substring(0, cur.length() - 4) + ".7z");
+                else if (!seven[0] && low.endsWith(".7z")) name.setText(cur.substring(0, cur.length() - 3) + ".zip");
+                fmt[0].run();
+            }, 13), new FrameLayout.LayoutParams(-1, px(34)));
+            pw.setVisibility(seven[0] ? View.GONE : View.VISIBLE);
+            note.setText(seven[0]
+                    ? L.t("7z 压得更小，但压缩要慢一些。电脑上用 7-Zip、WinRAR 都能打开。7z 暂时不能设密码，要加密请选 zip。")
+                    : L.t("会压缩成 zip，电脑和手机都能打开。设了密码就用 AES-256 加密，WinRAR、7-Zip 都能解。"));
+        };
+        fmt[0].run();
+        box.addView(segBox, margins(-1, -2, 0, 4, 0, 10));
+        box.addView(name);
+        box.addView(pw, margins(-1, -2, 0, 6, 0, 0));
         box.addView(note, margins(-1, -2, 4, 8, 4, 0));
         AlertDialog d = new AlertDialog.Builder(this)
                 .setTitle(src.size() == 1 ? L.t("压缩「") + first.getName() + L.t("」") : L.t("压缩 ") + src.size() + L.t(" 项"))
@@ -2248,14 +2412,17 @@ public class MainActivity extends Activity {
                 .setPositiveButton(L.t("压缩"), (di, w) -> {
                     String n = Archives.cleanName(name.getText().toString().trim());
                     if (n.isEmpty() || n.equals("_")) n = base;
-                    if (!n.toLowerCase(Locale.ROOT).endsWith(".zip")) n += ".zip";
+                    final boolean as7z = seven[0];
+                    String ext = as7z ? ".7z" : ".zip";
+                    if (!n.toLowerCase(Locale.ROOT).endsWith(ext)) n += ext;
                     final File out = FileOps.unique(dir, n);
-                    final char[] pass = pw.getText().length() > 0 ? pw.getText().toString().toCharArray() : null;
+                    final char[] pass = !as7z && pw.getText().length() > 0 ? pw.getText().toString().toCharArray() : null;
                     runOp(L.t("正在压缩…"), L.t("已压缩"), L.t("压缩失败"), p -> {
                         long t = 0;
                         for (File f : src) t += FileOps.measure(f)[0];
                         opTotal = t;
-                        FileOps.zip(src, out, pass, p);
+                        if (as7z) FileOps.sevenZ(src, out, p);
+                        else FileOps.zip(src, out, pass, p);
                         scan(out);
                     }, () -> {
                         toast(L.t("压缩好了：") + out.getName());
@@ -2526,7 +2693,7 @@ public class MainActivity extends Activity {
             LinearLayout empty = vertical();
             empty.setGravity(Gravity.CENTER_HORIZONTAL);
             empty.setPadding(px(22), px(30), px(22), px(30));
-            empty.addView(icon(cloud ? R.drawable.ic_cloud : R.drawable.ic_chat, 0x55F0EEE6, 52));
+            empty.addView(icon(cloud ? R.drawable.ic_cloud : R.drawable.ic_chat, ink(0x55), 52));
             TextView et = text(cloud ? L.t("还没找到网盘下载的文件") : L.t("还没找到聊天 App 存的文件"), 16, INK);
             et.setGravity(Gravity.CENTER);
             empty.addView(et, margins(-2, -2, 0, 12, 0, 0));
@@ -2538,6 +2705,12 @@ public class MainActivity extends Activity {
             help.setPadding(px(16), px(14), px(16), px(14));
             help.setBackground(glass(14));
             empty.addView(help, margins(-1, -2, 0, 18, 0, 0));
+            TextView add = button(L.t("手动添加文件夹"), false);
+            add.setOnClickListener(v -> addCustomFolder());
+            empty.addView(add, margins(-1, px(48), 0, 14, 0, 0));
+            TextView addNote = text(L.t("没认出来的 App，可以自己选它存文件的文件夹。"), 12, MUTED);
+            addNote.setGravity(Gravity.CENTER);
+            empty.addView(addNote, margins(-1, -2, 0, 8, 0, 0));
             sv.addView(empty);
             col.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
             setScreen(col);
@@ -2545,7 +2718,9 @@ public class MainActivity extends Activity {
         }
         if (!socialApps.contains(socialApp)) socialApp = socialApps.get(0);
         final Social.App app = socialApp;
+        final boolean mine = Social.isMine(app);
         Social.Result data = socialData.get(app);
+        if (mine && !picking) bar.addView(navText(L.t("管理"), false, v -> manageCustomFolders()));
         if (data != null && !data.files.isEmpty()) {
             if (picking) {
                 bar.addView(navText(L.t("全选"), false, v -> pickAll(this::showSocial)));
@@ -2571,7 +2746,7 @@ public class MainActivity extends Activity {
             chip.setGravity(Gravity.CENTER);
             chip.setPadding(px(16), 0, px(16), 0);
             chip.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            chip.setBackground(ripple(round(on ? ACCENT : 0x1AFFFFFF, 18, on ? 0 : 0x14FFFFFF), 0x22FFFFFF));
+            chip.setBackground(ripple(round(on ? ACCENT : fg(0x1A), 18, on ? 0 : fg(0x14)), fg(0x22)));
             chip.setClickable(true);
             chip.setOnClickListener(v -> {
                 if (socialApp == a) return;
@@ -2586,6 +2761,13 @@ public class MainActivity extends Activity {
             appRow.addView(chip, lp);
             if (on) sel = chip;
         }
+        TextView plus = text("＋ " + L.t("添加"), 14.5f, ACCENT);
+        plus.setGravity(Gravity.CENTER);
+        plus.setPadding(px(14), 0, px(14), 0);
+        plus.setBackground(ripple(round(0, 18, 0x33D97757), fg(0x22)));
+        plus.setClickable(true);
+        plus.setOnClickListener(v -> addCustomFolder());
+        appRow.addView(plus, new LinearLayout.LayoutParams(-2, px(36)));
         appScroll.addView(appRow);
         in.addView(appScroll, margins(-1, -2, 0, 4, 0, 10));
         final View selChip = sel;
@@ -2613,7 +2795,7 @@ public class MainActivity extends Activity {
             ProgressBar pb = new ProgressBar(this);
             pb.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
             wait.addView(pb, new LinearLayout.LayoutParams(px(34), px(34)));
-            wait.addView(text(L.t("正在查找") + L.t(app.label) + L.t("的文件…"), 13, MUTED), margins(-2, -2, 0, 10, 0, 0));
+            wait.addView(text(mine ? L.t("正在查找文件…") : L.t("正在查找") + L.t(app.label) + L.t("的文件…"), 13, MUTED), margins(-2, -2, 0, 10, 0, 0));
             in.addView(wait, new LinearLayout.LayoutParams(-1, 0, 1));
             setScreen(col);
             return;
@@ -2624,8 +2806,9 @@ public class MainActivity extends Activity {
             LinearLayout empty = vertical();
             empty.setGravity(Gravity.CENTER_HORIZONTAL);
             empty.setPadding(px(6), px(30), px(6), px(30));
-            empty.addView(icon(R.drawable.ic_chat, 0x55F0EEE6, 52));
-            TextView et = text(data.scanned.isEmpty() ? L.t("没找到") + L.t(app.label) + L.t("存到手机的文件") : L.t(app.label) + L.t("的文件夹里是空的"), 16, INK);
+            empty.addView(icon(R.drawable.ic_chat, ink(0x55), 52));
+            TextView et = text(mine ? (data.scanned.isEmpty() ? L.t("添加的文件夹不见了") : L.t("添加的文件夹里没有文件"))
+                    : data.scanned.isEmpty() ? L.t("没找到") + L.t(app.label) + L.t("存到手机的文件") : L.t(app.label) + L.t("的文件夹里是空的"), 16, INK);
             et.setGravity(Gravity.CENTER);
             empty.addView(et, margins(-2, -2, 0, 12, 0, 0));
             TextView help = text(socialHelp(app), 13, MUTED);
@@ -2656,7 +2839,7 @@ public class MainActivity extends Activity {
             chip.setGravity(Gravity.CENTER);
             chip.setPadding(px(14), 0, px(14), 0);
             chip.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            chip.setBackground(ripple(round(on ? ACCENT : 0x1AFFFFFF, 16, on ? 0 : 0x14FFFFFF), 0x22FFFFFF));
+            chip.setBackground(ripple(round(on ? ACCENT : fg(0x1A), 16, on ? 0 : fg(0x14)), fg(0x22)));
             chip.setClickable(true);
             chip.setOnClickListener(v -> {
                 socialCat = c;
@@ -2704,8 +2887,176 @@ public class MainActivity extends Activity {
         setScreen(col);
     }
 
+    // ---------- 自己添加的文件夹 ----------
+
+    private void loadCustomFolders() {
+        for (Social.Group g : Social.Group.values()) {
+            List<String> l = new ArrayList<>();
+            for (String x : prefs.getString("custom_" + g.name(), "").split("\n")) {
+                if (!x.isEmpty() && !l.contains(x)) l.add(x);
+            }
+            Social.custom.put(g, l);
+        }
+    }
+
+    private void saveCustomFolders(Social.Group g) {
+        List<String> l = Social.custom.get(g);
+        prefs.edit().putString("custom_" + g.name(), l == null ? "" : TextUtils.join("\n", l)).apply();
+    }
+
+    private void refreshMine(Social.Group g) {
+        Social.App m = Social.mine(g);
+        socialApps = null;
+        socialFresh.remove(m);
+        socialData.remove(m);
+        picking = false;
+        picked.clear();
+    }
+
+    private void addCustomFolder() {
+        final Social.Group g = socialGroup;
+        final File storage = Environment.getExternalStorageDirectory();
+        pickFolder(g == Social.Group.CLOUD ? L.t("选网盘存文件的文件夹") : L.t("选聊天 App 存文件的文件夹"), storage, dir -> {
+            String rel = Social.relative(storage, dir);
+            if (rel == null) {
+                toast(L.t("这个文件夹读不了"));
+                return;
+            }
+            if (rel.isEmpty()) {
+                toast(L.t("请选一个具体的文件夹，不能选整个手机"));
+                return;
+            }
+            List<String> l = Social.custom.computeIfAbsent(g, k -> new ArrayList<>());
+            if (!l.contains(rel)) l.add(rel);
+            saveCustomFolders(g);
+            refreshMine(g);
+            socialApp = Social.mine(g);
+            socialCat = Social.Cat.ALL;
+            showSocial();
+        });
+    }
+
+    private void manageCustomFolders() {
+        final Social.Group g = socialGroup;
+        List<String> l = Social.custom.computeIfAbsent(g, k -> new ArrayList<>());
+        String[] names = new String[l.size()];
+        for (int i = 0; i < names.length; i++) names[i] = L.t("内部存储/") + l.get(i);
+        boolean[] del = new boolean[names.length];
+        new AlertDialog.Builder(this)
+                .setTitle(L.t("我添加的文件夹"))
+                .setMultiChoiceItems(names, del, (d, i, on) -> del[i] = on)
+                .setPositiveButton(L.t("不再显示勾选的"), (d, w) -> {
+                    for (int i = del.length - 1; i >= 0; i--) if (del[i]) l.remove(i);
+                    saveCustomFolders(g);
+                    refreshMine(g);
+                    showSocial();
+                })
+                .setNeutralButton(L.t("再添加一个"), (d, w) -> addCustomFolder())
+                .setNegativeButton(L.t("取消"), null)
+                .show();
+    }
+
+    /** 选一个文件夹：只在手机存储里，隐藏的和读不了的（比如 Android/data）不显示。 */
+    private void pickFolder(String title, File start, Consumer<File> onPick) {
+        final File storage = Environment.getExternalStorageDirectory();
+        final File[] cur = {start != null && start.isDirectory() && Social.relative(storage, start) != null ? start : storage};
+        LinearLayout box = vertical();
+        TextView path = text("", 12.5f, MUTED);
+        path.setSingleLine(true);
+        path.setEllipsize(TextUtils.TruncateAt.START);
+        box.addView(path, margins(-1, -2, 22, 2, 22, 6));
+        ScrollView sv = new ScrollView(this);
+        LinearLayout list = vertical();
+        sv.addView(list);
+        box.addView(sv, new LinearLayout.LayoutParams(-1, px(320)));
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(box)
+                .setPositiveButton(L.t("选这里"), (di, w) -> onPick.accept(cur[0]))
+                .setNegativeButton(L.t("取消"), null)
+                .setNeutralButton(L.t("新建文件夹"), null)
+                .create();
+        Runnable[] load = new Runnable[1];
+        load[0] = () -> {
+            path.setText(displayPath(cur[0]));
+            list.removeAllViews();
+            if (!cur[0].equals(storage)) {
+                list.addView(folderRow(R.drawable.ic_chevron_left, L.t("上一级"), () -> {
+                    cur[0] = cur[0].getParentFile();
+                    load[0].run();
+                }));
+            }
+            List<File> dirs = new ArrayList<>();
+            File[] ks = cur[0].listFiles();
+            if (ks != null) for (File k : ks) {
+                if (k.isDirectory() && !k.getName().startsWith(".") && k.canRead() && k.list() != null) dirs.add(k);
+            }
+            Collator coll = Collator.getInstance(L.locale());
+            dirs.sort((a, b) -> coll.compare(a.getName(), b.getName()));
+            int n = 0;
+            for (File k : dirs) {
+                if (++n > 1000) break;
+                list.addView(folderRow(R.drawable.ic_folder, k.getName(), () -> {
+                    cur[0] = k;
+                    load[0].run();
+                }));
+            }
+            if (dirs.isEmpty()) {
+                TextView none = text(L.t("这里没有文件夹了，可以直接「选这里」"), 13, MUTED);
+                none.setPadding(px(22), px(14), px(22), px(14));
+                list.addView(none);
+            }
+            sv.scrollTo(0, 0);
+        };
+        load[0].run();
+        d.setOnShowListener(x -> d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            EditText et = field(L.t("文件夹名字"), false);
+            String def = FileOps.unique(cur[0], L.t("新建文件夹")).getName();
+            et.setText(def);
+            et.selectAll();
+            FrameLayout wrap = new FrameLayout(this);
+            wrap.setPadding(px(22), px(8), px(22), 0);
+            wrap.addView(et);
+            AlertDialog nd = new AlertDialog.Builder(this)
+                    .setTitle(L.t("新建文件夹"))
+                    .setView(wrap)
+                    .setPositiveButton(L.t("新建"), (di, w) -> {
+                        String nn = Archives.cleanName(et.getText().toString().trim());
+                        if (nn.isEmpty() || nn.equals("_") || nn.equals(".") || nn.equals("..")) nn = def;
+                        File dst = new File(cur[0], nn);
+                        if (!dst.isDirectory() && !dst.mkdirs()) {
+                            toast(L.t("建不了文件夹"));
+                            return;
+                        }
+                        cur[0] = dst;
+                        load[0].run();
+                    })
+                    .setNegativeButton(L.t("取消"), null)
+                    .create();
+            showWithKeyboard(nd, et);
+        }));
+        d.show();
+    }
+
+    private View folderRow(int iconRes, String name, Runnable click) {
+        LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(px(22), px(10), px(22), px(10));
+        r.setMinimumHeight(px(46));
+        r.addView(icon(iconRes, ACCENT, 22));
+        TextView t = text(name, 15, INK);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        r.addView(t, margins(0, -2, 14, 0, 0, 0, 1));
+        r.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), fg(0x14)));
+        r.setClickable(true);
+        r.setOnClickListener(v -> click.run());
+        return r;
+    }
+
     /** 从「位置」页进来：重新看看手机上有哪些 App，重新扫。 */
     private void openSocial(Social.Group g) {
+        loadCustomFolders();
         if (socialGroup != g) socialCat = Social.Cat.ALL;
         socialGroup = g;
         socialApps = null;
@@ -2725,6 +3076,9 @@ public class MainActivity extends Activity {
     }
 
     private static String socialHelp(Social.App app) {
+        if (Social.isMine(app)) {
+            return L.t("可能被删掉、改了名字，或者读不了。点右上角「管理」可以移除，再重新添加。");
+        }
         if (app.group == Social.Group.CLOUD) {
             return L.f("启封不联网，没法直接登录%s。先在%s App 里把文件下载到手机，下载好的就会出现在这里，可以直接解压。", L.t(app.label), L.t(app.label))
                     + "\n\n" + L.t("如果下载的文件放在它自己的私有文件夹（Android/data），安卓 11 起别的 App 都看不到。可以在它的设置里把下载位置改到手机的「Download」文件夹。");
@@ -2807,7 +3161,7 @@ public class MainActivity extends Activity {
     /** 苹果风格的分段按钮。 */
     private View segmented(String[] labels, int sel, Consumer<Integer> on, float sp) {
         LinearLayout seg = new LinearLayout(this);
-        seg.setBackground(round(0x1AFFFFFF, 10, 0));
+        seg.setBackground(round(fg(0x1A), 10, 0));
         seg.setPadding(px(2), px(2), px(2), px(2));
         for (int i = 0; i < labels.length; i++) {
             final int m = i;
@@ -2815,7 +3169,7 @@ public class MainActivity extends Activity {
             TextView t = text(L.t(labels[i]), sp, isOn ? INK : MUTED);
             t.setGravity(Gravity.CENTER);
             t.setTypeface(isOn ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            t.setBackground(isOn ? round(0x3DFFFFFF, 8, 0) : null);
+            t.setBackground(isOn ? round(fg(0x3D), 8, 0) : null);
             t.setClickable(true);
             t.setOnClickListener(v -> on.accept(m));
             seg.addView(t, new LinearLayout.LayoutParams(0, -1, 1));
@@ -2860,7 +3214,7 @@ public class MainActivity extends Activity {
         GradientDrawable c = new GradientDrawable();
         c.setShape(GradientDrawable.OVAL);
         c.setColor(on ? ACCENT : Color.TRANSPARENT);
-        c.setStroke(px(1.5f), on ? ACCENT : 0x66F0EEE6);
+        c.setStroke(px(1.5f), on ? ACCENT : ink(0x66));
         h.check.setBackground(c);
         h.check.setText(on ? "✓" : "");
     }
@@ -2937,7 +3291,7 @@ public class MainActivity extends Activity {
     private View pickBottom(Runnable afterDelete) {
         LinearLayout b = new LinearLayout(this);
         b.setGravity(Gravity.CENTER_VERTICAL);
-        b.setBackground(round(MENU, 18, 0x24FFFFFF));
+        b.setBackground(round(MENU, 18, fg(0x24)));
         b.setElevation(px(10));
         b.setPadding(px(16), px(6), px(4), px(6));
         TextView count = text("", 14, INK);
@@ -2977,7 +3331,7 @@ public class MainActivity extends Activity {
     private View emptyNote(int icon, String title, String sub) {
         LinearLayout empty = vertical();
         empty.setGravity(Gravity.CENTER);
-        empty.addView(icon(icon, 0x55F0EEE6, 52));
+        empty.addView(icon(icon, ink(0x55), 52));
         TextView t = text(title, 16, INK);
         t.setGravity(Gravity.CENTER);
         empty.addView(t, margins(-2, -2, 0, 12, 0, 0));
@@ -3371,14 +3725,27 @@ public class MainActivity extends Activity {
         }
         col.addView(g1);
 
-        // 吉祥物（只有自用版有）
+        // 外观（吉祥物开关只有自用版有）
+        col.addView(sectionLabel(L.t("外观")));
+        LinearLayout g2 = settingsGroup();
+        String theme = prefs.getString("theme", "dark");
+        String[] themes = {"system", "light", "dark"};
+        String[] themeNames = {L.t("跟随系统"), L.t("浅色"), L.t("深色")};
+        for (int i = 0; i < themes.length; i++) {
+            String code = themes[i];
+            if (i > 0) g2.addView(divider(16));
+            g2.addView(choiceRow(themeNames[i], code.equals(theme), () -> {
+                prefs.edit().putString("theme", code).apply();
+                if (wantDark() != DARK) recreate();
+                else showSettings();
+            }));
+        }
         if (Mascot.available()) {
-            col.addView(sectionLabel(L.t("显示")));
-            LinearLayout g2 = settingsGroup();
+            g2.addView(divider(16));
             g2.addView(switchRow(Mascot.switchTitle(), Mascot.switchSub(), prefs.getBoolean("mascot", true),
                     on -> prefs.edit().putBoolean("mascot", on).apply()));
-            col.addView(g2);
         }
+        col.addView(g2);
 
         // 解压
         col.addView(sectionLabel(L.t("解压")));
@@ -3413,6 +3780,30 @@ public class MainActivity extends Activity {
             showSettings();
         }));
         col.addView(g4);
+
+        // 闪退记录
+        col.addView(sectionLabel(L.t("闪退记录")));
+        LinearLayout g6 = settingsGroup();
+        g6.addView(switchRow(L.t("记录闪退原因"), L.t("只存在手机里，只记出错的代码位置，不含文件名和个人信息"),
+                prefs.getBoolean("crashLog", true), on -> {
+                    prefs.edit().putBoolean("crashLog", on).apply();
+                    if (!on) {
+                        CrashLog.clear(crashDir());
+                        showSettings();
+                    }
+                }));
+        int nCrash = CrashLog.list(crashDir()).size();
+        g6.addView(divider(16));
+        if (nCrash > 0) {
+            g6.addView(actionRow(L.t("最近的闪退"), L.f("%d 条", nCrash), L.t("查看"), this::showCrashLogs));
+        } else {
+            g6.addView(infoRow(L.t("最近的闪退"), L.t("没有"), null));
+        }
+        col.addView(g6);
+        TextView crashNote = text(L.t("最多留 3 条，30 天后自动删除。启封不联网，记录不会自己发出去。"), 12, MUTED);
+        crashNote.setLineSpacing(px(2), 1f);
+        crashNote.setPadding(px(14), px(6), px(14), 0);
+        col.addView(crashNote);
 
         // 关于
         col.addView(sectionLabel(L.t("关于")));
@@ -3457,7 +3848,7 @@ public class MainActivity extends Activity {
         r.addView(text(title, 15.5f, INK), new LinearLayout.LayoutParams(0, -2, 1));
         TextView check = text(on ? "✓" : "", 17, ACCENT);
         r.addView(check);
-        r.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), 0x14FFFFFF));
+        r.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), fg(0x14)));
         r.setClickable(true);
         r.setOnClickListener(v -> click.run());
         return r;
@@ -3476,7 +3867,7 @@ public class MainActivity extends Activity {
         sw.setChecked(on);
         int[][] st = {{android.R.attr.state_checked}, {}};
         sw.setThumbTintList(new ColorStateList(st, new int[]{0xFFFFFFFF, 0xFFBDB8AE}));
-        sw.setTrackTintList(new ColorStateList(st, new int[]{ACCENT, 0x40FFFFFF}));
+        sw.setTrackTintList(new ColorStateList(st, new int[]{ACCENT, fg(0x40)}));
         sw.setOnCheckedChangeListener((b, v) -> changed.accept(v));
         r.addView(sw);
         r.setOnClickListener(v -> sw.toggle());
@@ -3494,7 +3885,7 @@ public class MainActivity extends Activity {
         r.addView(c, new LinearLayout.LayoutParams(0, -2, 1));
         TextView b = text(action, 14, ACCENT);
         b.setPadding(px(14), px(8), px(14), px(8));
-        b.setBackground(ripple(round(0x1FD97757, 10, 0), 0x22FFFFFF));
+        b.setBackground(ripple(round(0x1FD97757, 10, 0), fg(0x22)));
         b.setClickable(true);
         b.setOnClickListener(v -> click.run());
         r.addView(b);
@@ -3515,8 +3906,8 @@ public class MainActivity extends Activity {
         lp.leftMargin = px(12);
         r.addView(v, lp);
         if (click != null) {
-            r.addView(icon(R.drawable.ic_chevron_right, 0x66F0EEE6, 18));
-            r.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), 0x14FFFFFF));
+            r.addView(icon(R.drawable.ic_chevron_right, ink(0x66), 18));
+            r.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), fg(0x14)));
             r.setClickable(true);
             r.setOnClickListener(x -> click.run());
         }
@@ -3564,7 +3955,7 @@ public class MainActivity extends Activity {
         if (list.isEmpty()) {
             LinearLayout empty = vertical();
             empty.setGravity(Gravity.CENTER);
-            empty.addView(icon(R.drawable.ic_trash, 0x55F0EEE6, 52));
+            empty.addView(icon(R.drawable.ic_trash, ink(0x55), 52));
             TextView et = text(L.t("这里是空的\n删掉的东西会在这里放 30 天，可以随时恢复"), 14, MUTED);
             et.setGravity(Gravity.CENTER);
             et.setLineSpacing(px(3), 1f);
@@ -3786,15 +4177,29 @@ public class MainActivity extends Activity {
             TextView goDl = button(L.t("解压到 Download/启封"), !hereFirst);
             goDl.setOnClickListener(v -> startExtract(outputRoot()));
             col.addView(hereFirst ? goHere : goDl, margins(-1, px(54), 16, 8, 16, 0));
-            col.addView(hereFirst ? goDl : goHere, margins(-1, px(48), 16, 10, 16, 12));
+            col.addView(hereFirst ? goDl : goHere, margins(-1, px(48), 16, 10, 16, 0));
             goes.add(goHere);
             goes.add(goDl);
         } else {
             TextView go = button(L.t("解压到 Download/启封"), true);
             go.setOnClickListener(v -> startExtract(outputRoot()));
-            col.addView(go, margins(-1, px(54), 16, 12, 16, 12));
+            col.addView(go, margins(-1, px(54), 16, 12, 16, 0));
             goes.add(go);
         }
+        TextView other = text(L.t("解压到其他位置…"), 14, ACCENT);
+        other.setGravity(Gravity.CENTER);
+        other.setPadding(0, px(10), 0, px(12));
+        other.setClickable(true);
+        other.setOnClickListener(v -> {
+            String last = prefs.getString("lastExtractDir", null);
+            File start = last != null && new File(last).isDirectory() ? new File(last) : defaultOut();
+            pickFolder(L.t("解压到哪里"), start, dir -> {
+                prefs.edit().putString("lastExtractDir", dir.getAbsolutePath()).apply();
+                startExtract(dir);
+            });
+        });
+        col.addView(other, new LinearLayout.LayoutParams(-1, -2));
+        goes.add(other);
         archPickUi = () -> {
             int n = archPicked.size();
             hint.setText(n == 0 ? L.t("点文件勾选，只解压需要的") : L.f("已选 %d 个 · 只解压选中的", n));
@@ -4080,7 +4485,7 @@ public class MainActivity extends Activity {
         overlay.setBackgroundColor(0x99000000);
         overlay.setClickable(true);
         LinearLayout card = vertical();
-        card.setBackground(round(SHEET, 20, 0x24FFFFFF));
+        card.setBackground(round(SHEET, 20, fg(0x24)));
         card.setPadding(px(22), px(20), px(22), px(18));
         card.setElevation(px(8));
         LinearLayout titleRow = new LinearLayout(this);
@@ -4094,7 +4499,7 @@ public class MainActivity extends Activity {
         ovBar.setIndeterminate(true);
         ovBar.setMax(1000);
         ovBar.setProgressTintList(ColorStateList.valueOf(ACCENT));
-        ovBar.setProgressBackgroundTintList(ColorStateList.valueOf(0x33FFFFFF));
+        ovBar.setProgressBackgroundTintList(ColorStateList.valueOf(fg(0x33)));
         ovBar.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
         card.addView(ovBar, margins(-1, -2, 0, 14, 0, 0));
 
@@ -4228,7 +4633,7 @@ public class MainActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(px(14), px(12), px(16), px(12));
         row.setMinimumHeight(px(58));
-        row.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), 0x14FFFFFF));
+        row.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), fg(0x14)));
         Holder h = new Holder();
         h.icon = text("", 22, INK);
         h.icon.setGravity(Gravity.CENTER);
@@ -4271,7 +4676,7 @@ public class MainActivity extends Activity {
         GradientDrawable oval = new GradientDrawable();
         oval.setShape(GradientDrawable.OVAL);
         oval.setColor(Color.TRANSPARENT);
-        back.setBackground(ripple(oval, 0x22FFFFFF));
+        back.setBackground(ripple(oval, fg(0x22)));
         back.setClickable(true);
         back.setOnClickListener(v -> handleBack());
         bar.addView(back, new LinearLayout.LayoutParams(px(48), px(48)));
@@ -4349,7 +4754,7 @@ public class MainActivity extends Activity {
         GradientDrawable oval = new GradientDrawable();
         oval.setShape(GradientDrawable.OVAL);
         oval.setColor(Color.TRANSPARENT);
-        v.setBackground(ripple(oval, 0x22FFFFFF));
+        v.setBackground(ripple(oval, fg(0x22)));
         v.setClickable(true);
         v.setOnClickListener(l);
         return v;
@@ -4412,7 +4817,7 @@ public class MainActivity extends Activity {
         t.setGravity(Gravity.CENTER);
         t.setTypeface(Typeface.DEFAULT_BOLD);
         Drawable bg = primary ? round(ACCENT, 14, 0) : glass(14);
-        t.setBackground(ripple(bg, primary ? 0x33FFFFFF : 0x1AFFFFFF));
+        t.setBackground(ripple(bg, primary ? fg(0x33) : fg(0x1A)));
         t.setClickable(true);
         return t;
     }
@@ -4430,7 +4835,8 @@ public class MainActivity extends Activity {
      * 不用实时模糊，透出后面的光晕，和普通背景一样省电。
      */
     private Drawable glass(float rDp) {
-        return new GlassDrawable(rDp * dp, Math.max(1f, dp), 0x1FFFFFFF, 0x0AFFFFFF);
+        return DARK ? new GlassDrawable(rDp * dp, Math.max(1f, dp), 0x1FFFFFFF, 0x0AFFFFFF)
+                : new GlassDrawable(rDp * dp, Math.max(1f, dp), 0xF2FFFFFF, 0xD9FFFFFF);
     }
 
     /** 按下去轻轻缩小一点，松手弹回来（苹果那种按压手感）。 */
@@ -4455,7 +4861,7 @@ public class MainActivity extends Activity {
         base.setColor(BG);
         return new LayerDrawable(new Drawable[]{
                 base,
-                radial(0.95f, 0.02f, 380, 0x55D97757),
+                radial(0.95f, 0.02f, 380, DARK ? 0x55D97757 : 0x33D97757),
                 radial(0.05f, 0.80f, 340, 0x22C9A882)});
     }
 

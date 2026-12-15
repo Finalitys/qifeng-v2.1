@@ -6,6 +6,11 @@ import net.lingala.zip4j.model.enums.AesKeyStrength;
 import net.lingala.zip4j.model.enums.CompressionLevel;
 import net.lingala.zip4j.model.enums.CompressionMethod;
 import net.lingala.zip4j.model.enums.EncryptionMethod;
+import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry;
+import org.apache.commons.compress.archivers.sevenz.SevenZMethod;
+import org.apache.commons.compress.archivers.sevenz.SevenZMethodConfiguration;
+import org.apache.commons.compress.archivers.sevenz.SevenZOutputFile;
+import org.tukaani.xz.LZMA2Options;
 
 import java.io.BufferedOutputStream;
 import java.io.File;
@@ -15,9 +20,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.util.Collections;
 import java.util.List;
 
-/** 文件管理用到的操作：复制、移动、算大小、压缩成 zip。不依赖安卓，可以在电脑上测试。 */
+/** 文件管理用到的操作：复制、移动、算大小、压缩成 zip / 7z。不依赖安卓，可以在电脑上测试。 */
 final class FileOps {
 
     private FileOps() {}
@@ -166,5 +172,47 @@ final class FileOps {
             }
         }
         zos.closeEntry();
+    }
+
+    /**
+     * 压缩成 7z（LZMA2）。字典 4 MB：压得比 zip 小，内存只用几十 MB，低端手机也稳。
+     * 这里用的库不能写加密的 7z，要密码请用 zip。
+     */
+    static void sevenZ(List<File> sources, File out, Archives.Progress p) throws IOException {
+        boolean ok = false;
+        try (SevenZOutputFile o = new SevenZOutputFile(out)) {
+            o.setContentMethods(Collections.singletonList(
+                    new SevenZMethodConfiguration(SevenZMethod.LZMA2, new LZMA2Options(4))));
+            for (File s : sources) add7(o, s, s.getName(), p, 0);
+            o.finish();
+            ok = true;
+        } finally {
+            if (!ok) out.delete();
+        }
+    }
+
+    private static void add7(SevenZOutputFile o, File f, String name, Archives.Progress p, int depth) throws IOException {
+        if (p.cancelled()) throw new Archives.CancelledException();
+        if (depth > 64 || isLink(f)) return;
+        SevenZArchiveEntry e = o.createArchiveEntry(f, name);
+        if (f.isDirectory()) {
+            o.putArchiveEntry(e);
+            o.closeArchiveEntry();
+            File[] kids = f.listFiles();
+            if (kids != null) for (File k : kids) add7(o, k, name + "/" + k.getName(), p, depth + 1);
+            return;
+        }
+        p.onFile(name);
+        o.putArchiveEntry(e);
+        byte[] buf = new byte[64 * 1024];
+        try (InputStream in = new FileInputStream(f)) {
+            int r;
+            while ((r = in.read(buf)) != -1) {
+                if (p.cancelled()) throw new Archives.CancelledException();
+                o.write(buf, 0, r);
+                p.onBytes(r);
+            }
+        }
+        o.closeArchiveEntry();
     }
 }

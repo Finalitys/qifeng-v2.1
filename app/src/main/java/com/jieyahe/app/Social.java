@@ -75,7 +75,11 @@ final class Social {
         XUNLEI("迅雷", Group.CLOUD, "xunlei|thunder|thunderdownload|迅雷|迅雷下载", paths()),
         PIKPAK("PikPak", Group.CLOUD, "pikpak", paths()),
         NUTSTORE("坚果云", Group.CLOUD, "nutstore|坚果云", paths()),
-        ONEDRIVE("OneDrive", Group.CLOUD, "onedrive", paths());
+        ONEDRIVE("OneDrive", Group.CLOUD, "onedrive", paths()),
+
+        // 用户自己添加的文件夹（自动没认出来的 App，可以手动加）
+        MINE_SOCIAL("我添加的", Group.SOCIAL, null, paths()),
+        MINE_CLOUD("我添加的", Group.CLOUD, null, paths());
 
         final String label;
         final Group group;
@@ -109,8 +113,40 @@ final class Social {
         return m;
     }
 
+    /** 用户自己添加的文件夹（相对手机存储根目录的路径），由界面从设置里读出来放进来。 */
+    static final Map<Group, List<String>> custom = new java.util.EnumMap<>(Group.class);
+
+    static App mine(Group g) {
+        return g == Group.CLOUD ? App.MINE_CLOUD : App.MINE_SOCIAL;
+    }
+
+    static boolean isMine(App a) {
+        return a == App.MINE_SOCIAL || a == App.MINE_CLOUD;
+    }
+
+    /** 把手机里的一个文件夹变成相对路径；不在手机存储里、或者就是 Android/data 这类读不了的返回 null。 */
+    static String relative(File storage, File dir) {
+        try {
+            String root = storage.getCanonicalPath(), d = dir.getCanonicalPath();
+            if (d.equals(root)) return "";
+            if (!d.startsWith(root + File.separator)) return null;
+            return d.substring(root.length() + 1).replace(File.separatorChar, '/');
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
     /** 这个 App 在这台手机上可能的位置：固定的 + 按名字找到的。 */
     static List<String[]> rootsOn(File storage, App app, Map<String, String[]> kids) {
+        if (isMine(app)) {
+            List<String[]> out = new ArrayList<>();
+            List<String> c = custom.get(app.group);
+            if (c != null) for (String rel : c) {
+                String name = rel.isEmpty() ? "/" : rel.substring(rel.lastIndexOf('/') + 1);
+                out.add(new String[]{rel, name});
+            }
+            return out;
+        }
         List<String[]> out = new ArrayList<>(java.util.Arrays.asList(app.roots));
         if (app.find == null) return out;
         for (String p : PARENTS) {
@@ -146,7 +182,7 @@ final class Social {
 
     static List<String> names(Group g) {
         List<String> out = new ArrayList<>();
-        for (App a : App.values()) if (a.group == g) out.add(a.label);
+        for (App a : App.values()) if (a.group == g && !isMine(a)) out.add(a.label);
         return out;
     }
 

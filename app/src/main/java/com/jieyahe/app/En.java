@@ -422,5 +422,45 @@ final class En {
         m.put("保存到手机", "Save to phone");
         m.put("正在保存…", "Saving…");
         m.put("已保存到 Download/启封", "Saved to Download/启封");
+        // v2.8 7z、自选文件夹、闪退记录、外观
+        m.put("%d 条", "%d");
+        m.put("7z 压得更小，但压缩要慢一些。电脑上用 7-Zip、WinRAR 都能打开。7z 暂时不能设密码，要加密请选 zip。", "7z makes smaller files but takes longer. 7-Zip and WinRAR can open it on a computer. 7z can't have a password yet; choose zip to encrypt.");
+        m.put("上一级", "Up");
+        m.put("不再显示勾选的", "Remove checked");
+        m.put("关闭", "Close");
+        m.put("再添加一个", "Add another");
+        m.put("只存在手机里，只记出错的代码位置，不含文件名和个人信息", "Stays on your phone. Only where the code failed — no file names or personal info");
+        m.put("可能被删掉、改了名字，或者读不了。点右上角「管理」可以移除，再重新添加。", "It may have been deleted, renamed, or can't be read. Tap \"Manage\" at the top right to remove it, then add it again.");
+        m.put("启封上次意外退出了", "Qifeng closed unexpectedly last time");
+        m.put("外观", "Appearance");
+        m.put("已删除", "Deleted");
+        m.put("已复制，可以粘贴发给开发者", "Copied. You can paste it to the developer");
+        m.put("已经在手机里记下出错的代码位置（不含文件名和个人信息）。在「设置 → 闪退记录」里可以复制，发给开发者帮忙修复。", "The place in the code where it failed was saved on your phone (no file names or personal info). You can copy it in Settings → Crash log and send it to the developer to help fix it.");
+        m.put("我添加的", "Added by me");
+        m.put("我添加的文件夹", "Folders I added");
+        m.put("手动添加文件夹", "Add a folder manually");
+        m.put("最多留 3 条，30 天后自动删除。启封不联网，记录不会自己发出去。", "Keeps at most 3, deleted after 30 days. Qifeng is offline, so logs are never sent anywhere on their own.");
+        m.put("最近的闪退", "Recent crashes");
+        m.put("查看", "View");
+        m.put("正在查找文件…", "Looking for files…");
+        m.put("没有闪退记录", "No crash logs");
+        m.put("没认出来的 App，可以自己选它存文件的文件夹。", "For apps that weren't recognized, you can pick the folder where they save files.");
+        m.put("浅色", "Light");
+        m.put("深色", "Dark");
+        m.put("添加", "Add");
+        m.put("添加的文件夹不见了", "The added folder is missing");
+        m.put("添加的文件夹里没有文件", "No files in the added folders");
+        m.put("知道了", "Got it");
+        m.put("管理", "Manage");
+        m.put("解压到其他位置…", "Extract somewhere else…");
+        m.put("解压到哪里", "Extract to");
+        m.put("记录闪退原因", "Record crash causes");
+        m.put("请选一个具体的文件夹，不能选整个手机", "Pick a specific folder, not the whole phone");
+        m.put("这个文件夹读不了", "This folder can't be read");
+        m.put("这里没有文件夹了，可以直接「选这里」", "No more folders here — you can tap \"Choose here\"");
+        m.put("选网盘存文件的文件夹", "Choose the folder your cloud app saves to");
+        m.put("选聊天 App 存文件的文件夹", "Choose the folder your chat app saves to");
+        m.put("选这里", "Choose here");
+        m.put("闪退记录", "Crash log");
     }
 }

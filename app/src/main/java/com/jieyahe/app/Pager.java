@@ -83,7 +83,7 @@ final class Pager extends FrameLayout {
         for (int i = 0; i < dots.getChildCount(); i++) {
             GradientDrawable g = new GradientDrawable();
             g.setShape(GradientDrawable.OVAL);
-            g.setColor(i == current ? 0xEEF0EEE6 : 0x55F0EEE6);
+            g.setColor(MainActivity.ink(i == current ? 0xEE : 0x55));
             dots.getChildAt(i).setBackground(g);
         }
     }

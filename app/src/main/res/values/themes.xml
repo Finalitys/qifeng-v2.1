@@ -17,4 +17,23 @@
         <item name="android:textColorPrimary">@color/ink</item>
         <item name="android:textColorSecondary">@color/muted</item>
     </style>
+
+    <!-- 浅色外观 -->
+    <style name="AppTheme.Light" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/bg_light</item>
+        <item name="android:colorPrimary">@color/accent_light</item>
+        <item name="android:colorAccent">@color/accent_light</item>
+        <item name="android:colorControlActivated">@color/accent_light</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:alertDialogTheme">@style/Dialog.Light</item>
+    </style>
+
+    <style name="Dialog.Light" parent="android:Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">@color/accent_light</item>
+        <item name="android:colorControlActivated">@color/accent_light</item>
+        <item name="android:colorBackground">@color/sheet_light</item>
+        <item name="android:textColorPrimary">@color/ink_light</item>
+        <item name="android:textColorSecondary">@color/muted_light</item>
+    </style>
 </resources>

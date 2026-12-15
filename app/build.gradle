@@ -7,8 +7,8 @@ android {
         applicationId "com.jieyahe.app"
         minSdkVersion 26
         targetSdkVersion 37
-        versionCode 18
-        versionName "2.7"
+        versionCode 19
+        versionName "2.8"
         ndk {
             // 只打包真机常用的两种 CPU，安装包更小
             abiFilters 'arm64-v8a', 'armeabi-v7a'
@@ -65,6 +65,15 @@ android {
     lint {
         checkReleaseBuilds false
     }
+    // 电脑上跑的测试（app/src/test）：./gradlew testOssDebugUnitTest
+    testOptions {
+        unitTests.all {
+            testLogging {
+                events "failed"
+                exceptionFormat "full"
+            }
+        }
+    }
 }
 
 dependencies {
@@ -72,4 +81,6 @@ dependencies {
     implementation 'net.lingala.zip4j:zip4j:2.11.5'
     implementation 'org.apache.commons:commons-compress:1.28.0'
     implementation 'org.tukaani:xz:1.10'
+    // 只用来跑测试，不会打进安装包
+    testImplementation 'junit:junit:4.13.2'
 }

@@ -1,0 +1,26 @@
+# 每次推送代码或有人提 Pull Request，自动在 GitHub 的服务器上跑一遍测试。
+# 只读权限，不用任何密钥；只用 GitHub 官方的 actions。
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Run tests
+        run: bash ./gradlew testOssDebugUnitTest --no-daemon --stacktrace

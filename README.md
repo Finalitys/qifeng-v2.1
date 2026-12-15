@@ -15,6 +15,9 @@
 ![广告：无](https://img.shields.io/badge/%E5%B9%BF%E5%91%8A-%E6%97%A0-2ea44f)
 ![体积 4 MB](https://img.shields.io/badge/%E4%BD%93%E7%A7%AF-4%20MB-blue)
 ![开源 Apache-2.0](https://img.shields.io/badge/%E5%BC%80%E6%BA%90-Apache--2.0-lightgrey)
+[![测试](https://github.com/Finalitys/qifeng-v2.1/actions/workflows/test.yml/badge.svg)](https://github.com/Finalitys/qifeng-v2.1/actions/workflows/test.yml)
+
+**简体中文** · [English](README.en.md)
 
 </div>
 
@@ -45,7 +48,7 @@ zip、7z、**RAR4 / RAR5**、tar、gz、bz2、xz……<br>
 <td valign="top">
 
 ### 🗂️ 顺手的文件管理
-复制、剪切、重命名、分享、打包成 zip。<br>
+复制、剪切、重命名、分享、打包成 zip 或 7z。<br>
 照片和视频直接显示缩略图。
 
 </td>
@@ -83,9 +86,25 @@ zip、7z、**RAR4 / RAR5**、tar、gz、bz2、xz……<br>
 </td>
 <td valign="top">
 
-### 📂 就地解压
-在文件管理里打开的压缩包，<br>
-可以直接解压到它旁边。
+### 📂 想解到哪就解到哪
+解压到压缩包旁边、Download/启封，或者任意文件夹。<br>
+压缩包里的图片、文字不解压也能先看，还能只解压勾选的。
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### 🧹 整理空间
+找出最占地方的大文件，<br>
+找出内容完全一样的重复文件，一键只留一份。
+
+</td>
+<td valign="top">
+
+### 🌗 浅色 / 深色 · 5 种语言
+跟随系统或手动切换。<br>
+简体中文、繁體中文、English、日本語、한국어。
 
 </td>
 </tr>
@@ -99,6 +118,7 @@ zip、7z、**RAR4 / RAR5**、tar、gz、bz2、xz……<br>
 | 广告 | ❌ 没有 |
 | 统计、收集数据 | ❌ 没有 |
 | 后台自动更新 | ❌ 没有 |
+| 闪退记录 | 只存在手机里，只记出错的代码位置，不含文件名；最多 3 条、30 天自动删，可关闭 |
 | 代码公开可查 | ✅ 就在这里 |
 
 > 安装包里的权限清单可以自己查：启封只申请了「读写文件」和「安装 APK」（点开 APK 时用），没有网络权限。
@@ -130,16 +150,22 @@ zip、7z、**RAR4 / RAR5**、tar、gz、bz2、xz……<br>
 </details>
 
 <details>
+<summary><b>微信、QQ、网盘里认不出来的文件夹怎么办？</b></summary>
+<br>
+在「位置 → 社交文件 / 网盘下载」里点「＋ 添加」，选那个 App 存文件的文件夹就行。
+</details>
+
+<details>
 <summary><b>解压出来的文件在哪？</b></summary>
 <br>
-默认在 <code>Download/启封</code>；在文件管理里打开的压缩包，还可以选「解压到当前文件夹」。
+默认在 <code>Download/启封</code>；在文件管理里打开的压缩包，还可以选「解压到当前文件夹」，也可以点「解压到其他位置…」自己选。
 </details>
 
 <details>
 <summary><b>支持哪些格式？</b></summary>
 <br>
 解压：zip、7z、rar（RAR4 / RAR5）、tar、tar.gz / tgz、tar.bz2、tar.xz、gz、bz2、xz，以及它们的分卷。<br>
-压缩：zip（可设 AES-256 密码）。
+压缩：zip（可设 AES-256 密码）、7z。
 </details>
 
 ## 🛠️ 自己编译
@@ -151,6 +177,14 @@ zip、7z、**RAR4 / RAR5**、tar、gz、bz2、xz……<br>
 ```
 
 装好的 APK 在 `app/build/outputs/apk/oss/debug/`。
+
+跑测试（解压、压缩、整理空间、社交文件、闪退记录、翻译）：
+
+```bash
+./gradlew testOssDebugUnitTest
+```
+
+每次推送代码，GitHub 会自动跑一遍这些测试。
 
 ## 📄 许可
 

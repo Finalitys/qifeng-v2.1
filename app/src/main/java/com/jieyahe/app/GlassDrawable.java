@@ -42,7 +42,8 @@ final class GlassDrawable extends Drawable {
         fill.setShader(new LinearGradient(0, b.top, 0, b.bottom, top, bottom, Shader.TileMode.CLAMP));
         sheen.setShader(new LinearGradient(0, b.top, 0, b.top + h * 0.5f, 0x17FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
         rim.setShader(new LinearGradient(0, b.top, 0, b.bottom,
-                new int[]{0x66FFFFFF, 0x1AFFFFFF, 0x0FFFFFFF, 0x24FFFFFF},
+                MainActivity.DARK ? new int[]{0x66FFFFFF, 0x1AFFFFFF, 0x0FFFFFFF, 0x24FFFFFF}
+                        : new int[]{0x0F000000, 0x0F000000, 0x14000000, 0x1F000000},   // 浅色：淡淡的灰边
                 new float[]{0f, 0.35f, 0.8f, 1f}, Shader.TileMode.CLAMP));
     }
 
