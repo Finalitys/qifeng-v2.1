@@ -10,6 +10,19 @@ final class Mascot {
 
     private Mascot() {}
 
+    /** 这个版本有没有吉祥物（设置里决定显不显示开关）。 */
+    static boolean available() {
+        return false;
+    }
+
+    static String switchTitle() {
+        return null;
+    }
+
+    static String switchSub() {
+        return null;
+    }
+
     static View home(Context c, float density, Consumer<String> say) {
         return null;
     }

@@ -53,8 +53,8 @@ final class Trash {
 
     /** 放进回收站，返回它在回收站里的位置。 */
     File put(File f, long now, Archives.Progress p) throws IOException {
-        if (cannotHold(f)) throw new IOException("这个不能放进最近删除");
-        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("建不了「最近删除」文件夹");
+        if (cannotHold(f)) throw new IOException(L.t("这个不能放进最近删除"));
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException(L.t("建不了「最近删除」文件夹"));
         File nomedia = new File(dir, ".nomedia");   // 别让相册把回收站里的照片显示出来
         if (!nomedia.exists()) nomedia.createNewFile();
         File holder;
@@ -63,7 +63,7 @@ final class Trash {
                 holder = new File(dir, now + "_" + (seq++));
             } while (holder.exists());
         }
-        if (!holder.mkdirs()) throw new IOException("建不了「最近删除」文件夹");
+        if (!holder.mkdirs()) throw new IOException(L.t("建不了「最近删除」文件夹"));
         try (OutputStream o = new FileOutputStream(new File(holder, ".origin"))) {
             o.write((f.getAbsolutePath() + "\n" + now + "\n").getBytes(StandardCharsets.UTF_8));
         }
@@ -109,8 +109,8 @@ final class Trash {
     /** 放回原来的地方（原文件夹没了就重新建；重名就自动改名）。返回放回后的文件。 */
     File restore(Item it, Archives.Progress p) throws IOException {
         File parent = new File(it.origin).getParentFile();
-        if (parent == null) throw new IOException("不知道原来在哪");
-        if (!parent.isDirectory() && !parent.mkdirs()) throw new IOException("原来的文件夹建不回来了：" + parent.getName());
+        if (parent == null) throw new IOException(L.t("不知道原来在哪"));
+        if (!parent.isDirectory() && !parent.mkdirs()) throw new IOException(L.t("原来的文件夹建不回来了：") + parent.getName());
         File back = FileOps.move(it.file, parent, p);
         FileOps.deleteRecursive(it.holder);
         return back;

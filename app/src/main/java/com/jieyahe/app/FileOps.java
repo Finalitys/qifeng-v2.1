@@ -77,7 +77,7 @@ final class FileOps {
 
     /** 把 src 复制到 dstDir 里，返回新文件。 */
     static File copy(File src, File dstDir, Archives.Progress p) throws IOException {
-        if (isInside(dstDir, src)) throw new IOException("不能复制到自己里面");
+        if (isInside(dstDir, src)) throw new IOException(L.t("不能复制到自己里面"));
         File dst = unique(dstDir, src.getName());
         copyInto(src, dst, p, 0);
         return dst;
@@ -87,7 +87,7 @@ final class FileOps {
         if (p.cancelled()) throw new Archives.CancelledException();
         if (depth > 64 || isLink(src)) return;
         if (src.isDirectory()) {
-            if (!dst.mkdirs() && !dst.isDirectory()) throw new IOException("无法创建文件夹：" + dst.getName());
+            if (!dst.mkdirs() && !dst.isDirectory()) throw new IOException(L.t("无法创建文件夹：") + dst.getName());
             File[] kids = src.listFiles();
             if (kids != null) for (File k : kids) copyInto(k, new File(dst, k.getName()), p, depth + 1);
         } else {
@@ -101,7 +101,7 @@ final class FileOps {
 
     /** 移动：同一个存储里直接改路径，瞬间完成；不行再复制后删除。 */
     static File move(File src, File dstDir, Archives.Progress p) throws IOException {
-        if (isInside(dstDir, src)) throw new IOException("不能移动到自己里面");
+        if (isInside(dstDir, src)) throw new IOException(L.t("不能移动到自己里面"));
         File dst = unique(dstDir, src.getName());
         if (src.renameTo(dst)) return dst;
         copyInto(src, dst, p, 0);

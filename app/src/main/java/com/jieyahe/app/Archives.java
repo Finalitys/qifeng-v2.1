@@ -57,7 +57,7 @@ final class Archives {
         final boolean wrong;
 
         NeedPasswordException(boolean wrong) {
-            super(wrong ? "密码不对" : "需要密码");
+            super(wrong ? L.t("密码不对") : L.t("需要密码"));
             this.wrong = wrong;
         }
     }
@@ -243,7 +243,7 @@ final class Archives {
             }
         }
         b = cleanName(b.trim());
-        return b.isEmpty() ? "解压文件" : b;
+        return b.isEmpty() ? L.t("解压文件") : b;
     }
 
     static Engine open(File f, String display, Kind k, char[] pw) throws Exception {
@@ -448,7 +448,7 @@ final class Archives {
                 case Unrar.CANCELLED:
                     return new CancelledException();
                 case Unrar.MISSING_VOLUME:
-                    return new FriendlyException(MISSING_PARTS);
+                    return new FriendlyException(L.t(MISSING_PARTS));
                 case Unrar.MISSING_PASSWORD:
                     return new NeedPasswordException(false);
                 case Unrar.BAD_PASSWORD:
@@ -456,24 +456,24 @@ final class Archives {
                 case Unrar.BAD_DATA:
                 case Unrar.BAD_ARCHIVE:
                     if (encrypted || encHeaders) return new NeedPasswordException(pw != null);
-                    return new FriendlyException("压缩包已经损坏了，解不开。");
+                    return new FriendlyException(L.t("压缩包已经损坏了，解不开。"));
                 case Unrar.UNKNOWN:
                 case Unrar.EREAD:
                     if (encrypted || encHeaders) return new NeedPasswordException(pw != null);
-                    return new FriendlyException("压缩包不完整或已经损坏（可能没下载完），解不开。");
+                    return new FriendlyException(L.t("压缩包不完整或已经损坏（可能没下载完），解不开。"));
                 case Unrar.UNKNOWN_FORMAT:
-                    return new FriendlyException("这不是能识别的 RAR 压缩包，可能已经损坏。");
+                    return new FriendlyException(L.t("这不是能识别的 RAR 压缩包，可能已经损坏。"));
                 case Unrar.EOPEN:
-                    if (volume) return new FriendlyException(MISSING_PARTS);
-                    return new FriendlyException("打不开这个文件。");
+                    if (volume) return new FriendlyException(L.t(MISSING_PARTS));
+                    return new FriendlyException(L.t("打不开这个文件。"));
                 case Unrar.NO_MEMORY:
                 case Unrar.LARGE_DICT:
-                    return new FriendlyException("手机内存不够，解不开这个压缩包（它用了特别大的压缩字典）。");
+                    return new FriendlyException(L.t("手机内存不够，解不开这个压缩包（它用了特别大的压缩字典）。"));
                 case Unrar.ECREATE:
                 case Unrar.EWRITE:
-                    return new FriendlyException("写不进文件，可能是手机存储空间不够了。");
+                    return new FriendlyException(L.t("写不进文件，可能是手机存储空间不够了。"));
                 default:
-                    return new FriendlyException("解压 RAR 时出错（错误码 " + code + "）。");
+                    return new FriendlyException(L.t("解压 RAR 时出错（错误码 ") + code + L.t("）。"));
             }
         }
 
@@ -571,7 +571,7 @@ final class Archives {
             int dot = s.lastIndexOf('.');
             if (dot > 0) s = s.substring(0, dot);
             s = cleanName(s.trim());
-            singleName = s.isEmpty() ? "解压文件" : s;
+            singleName = s.isEmpty() ? L.t("解压文件") : s;
         }
 
         private InputStream openDecompressed() throws IOException {
@@ -699,7 +699,7 @@ final class Archives {
     static void ensureParent(File dst) throws IOException {
         File parent = dst.getParentFile();
         if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
-            throw new IOException("无法创建文件夹：" + parent.getName());
+            throw new IOException(L.t("无法创建文件夹：") + parent.getName());
         }
     }
 
