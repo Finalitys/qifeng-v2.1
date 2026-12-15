@@ -112,7 +112,7 @@ public class MainActivity extends Activity {
 
     static final String[] SORTS = {"默认", "名称", "日期", "类型", "大小"};
 
-    enum Screen {HOME, ARCHIVE, TRASH}
+    enum Screen {HOME, ARCHIVE, TRASH, SOCIAL}
 
     private final ExecutorService exec = Executors.newSingleThreadExecutor();
     private final ExecutorService listExec = Executors.newSingleThreadExecutor();   // 读文件夹，不卡界面
@@ -191,6 +191,16 @@ public class MainActivity extends Activity {
     private final Map<String, Boolean> thumbWanted = new ConcurrentHashMap<>();
 
     private Trash trash;
+
+    // 社交文件（微信 / QQ）
+    private Screen archiveFrom = Screen.HOME;          // 从哪个页面打开的压缩包，返回时回到那里
+    private Social.App socialApp = Social.App.WECHAT;
+    private Social.Cat socialCat = Social.Cat.ALL;
+    private int socialSort;                            // 0 最新 1 最大 2 名称
+    private final Map<Social.App, Social.Result> socialData = new HashMap<>();
+    private final Set<Social.App> socialFresh = new HashSet<>();   // 这次进来已经重新扫过的
+    private volatile int socialGen;
+    static final String[] SOCIAL_SORTS = {"最新", "最大", "名称"};
     private LinearLayout fmSegments, fmBar;
 
     // 弹出菜单（盖在整个窗口上）
@@ -285,10 +295,11 @@ public class MainActivity extends Activity {
         if (busy) return;
         if (screen == Screen.ARCHIVE) {
             closeArchive();
-            showHome();
+            if (archiveFrom == Screen.SOCIAL) showSocial();
+            else showHome();
             return;
         }
-        if (screen == Screen.TRASH) {
+        if (screen == Screen.TRASH || screen == Screen.SOCIAL) {
             showHome();
             return;
         }
@@ -526,6 +537,7 @@ public class MainActivity extends Activity {
             name = f.getName();
         }
         closeArchive();
+        if (screen != Screen.ARCHIVE) archiveFrom = screen;
         if (screen == Screen.ARCHIVE) showHome();
         archFile = f;
         archName = name;
@@ -1065,6 +1077,16 @@ public class MainActivity extends Activity {
         group.addView(placeRow(R.drawable.ic_phone, 0xFF77746D, "手机内部存储", cap,
                 used >= 0 ? used : null, () -> openPlace(ext, "内部存储")));
         col.addView(group);
+
+        LinearLayout gs = vertical();
+        gs.setBackground(glass(14));
+        gs.setClipToOutline(true);
+        gs.addView(placeRow(R.drawable.ic_chat, 0xFF3FA36B, "社交文件", "微信、QQ 存到手机的文件 · 按类型整理、清理",
+                null, () -> {
+                    socialFresh.clear();
+                    showSocial();
+                }));
+        col.addView(gs, margins(-1, -2, 0, 14, 0, 0));
 
         LinearLayout g2 = vertical();
         g2.setBackground(glass(14));
@@ -2316,6 +2338,279 @@ public class MainActivity extends Activity {
                 })
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    // ================= 页面：社交文件（微信 / QQ） =================
+
+    private void showSocial() {
+        screen = Screen.SOCIAL;
+        closeMenuNow();
+        final Social.App app = socialApp;
+        LinearLayout col = vertical();
+        LinearLayout bar = (LinearLayout) topBar("社交文件", "微信、QQ 存到手机里的文件");
+        col.addView(bar);
+        if (!hasAllFiles()) {
+            col.addView(permissionCard(), margins(-1, -2, 16, 8, 16, 0));
+            setScreen(col);
+            return;
+        }
+        Social.Result data = socialData.get(app);
+        if (data != null && !data.files.isEmpty()) bar.addView(navText("清理", false, v -> socialCleanDialog()));
+
+        LinearLayout in = vertical();
+        in.setPadding(px(16), 0, px(16), 0);
+        col.addView(in, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        Social.App[] apps = Social.App.values();
+        String[] names = new String[apps.length];
+        for (int i = 0; i < apps.length; i++) names[i] = apps[i].label;
+        in.addView(segmented(names, app.ordinal(), i -> {
+            if (socialApp == apps[i]) return;
+            socialApp = apps[i];
+            socialCat = Social.Cat.ALL;
+            showSocial();
+        }, 14), margins(-1, px(38), 0, 4, 0, 10));
+
+        // 重新扫描（每次进来扫一次；有旧结果先显示旧的）
+        if (!socialFresh.contains(app)) {
+            socialFresh.add(app);
+            final int gen = ++socialGen;
+            final File storage = Environment.getExternalStorageDirectory();
+            listExec.execute(() -> {
+                Social.Result r = Social.scan(storage, app, () -> gen != socialGen);
+                ui.post(() -> {
+                    if (gen != socialGen) return;
+                    Social.Result old = socialData.get(app);
+                    socialData.put(app, r);
+                    if (screen == Screen.SOCIAL && socialApp == app && !sameFiles(old, r)) showSocial();
+                });
+            });
+        }
+
+        if (data == null) {
+            LinearLayout wait = vertical();
+            wait.setGravity(Gravity.CENTER);
+            ProgressBar pb = new ProgressBar(this);
+            pb.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
+            wait.addView(pb, new LinearLayout.LayoutParams(px(34), px(34)));
+            wait.addView(text("正在查找" + app.label + "的文件…", 13, MUTED), margins(-2, -2, 0, 10, 0, 0));
+            in.addView(wait, new LinearLayout.LayoutParams(-1, 0, 1));
+            setScreen(col);
+            return;
+        }
+
+        if (data.scanned.isEmpty() || data.files.isEmpty()) {
+            ScrollView sv = new ScrollView(this);
+            LinearLayout empty = vertical();
+            empty.setGravity(Gravity.CENTER_HORIZONTAL);
+            empty.setPadding(px(6), px(30), px(6), px(30));
+            empty.addView(icon(R.drawable.ic_chat, 0x55F0EEE6, 52));
+            TextView et = text(data.scanned.isEmpty() ? "没找到" + app.label + "存到手机的文件" : app.label + "的文件夹里是空的", 16, INK);
+            et.setGravity(Gravity.CENTER);
+            empty.addView(et, margins(-2, -2, 0, 12, 0, 0));
+            TextView help = text(socialHelp(app), 13, MUTED);
+            help.setLineSpacing(px(3), 1f);
+            help.setPadding(px(16), px(14), px(16), px(14));
+            help.setBackground(glass(14));
+            empty.addView(help, margins(-1, -2, 0, 18, 0, 0));
+            sv.addView(empty);
+            in.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+            setScreen(col);
+            return;
+        }
+
+        // 总数
+        String sum = "共 " + data.files.size() + " 个文件 · " + fmtSize(Social.bytes(data.files));
+        if (data.truncated) sum += "（太多了，只显示前 " + Social.MAX_FILES + " 个）";
+        in.addView(text(sum, 12.5f, MUTED), margins(-1, -2, 2, 0, 0, 8));
+
+        // 分类
+        android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout chips = new LinearLayout(this);
+        for (Social.Cat c : Social.Cat.values()) {
+            int n = Social.count(data.files, c);
+            if (n == 0 && c != Social.Cat.ALL && c != socialCat) continue;
+            boolean on = c == socialCat;
+            TextView chip = text(c.label + " " + n, 13.5f, on ? ON_ACCENT : INK);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(px(14), 0, px(14), 0);
+            chip.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            chip.setBackground(ripple(round(on ? ACCENT : 0x1AFFFFFF, 16, on ? 0 : 0x14FFFFFF), 0x22FFFFFF));
+            chip.setClickable(true);
+            chip.setOnClickListener(v -> {
+                socialCat = c;
+                showSocial();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, px(32));
+            lp.rightMargin = px(8);
+            chips.addView(chip, lp);
+        }
+        hs.addView(chips);
+        in.addView(hs, margins(-1, -2, 0, 0, 0, 10));
+
+        in.addView(segmented(SOCIAL_SORTS, socialSort, i -> {
+            socialSort = i;
+            showSocial();
+        }, 13), margins(-1, px(32), 0, 0, 0, 10));
+
+        // 列表
+        List<Social.Found> shown = new ArrayList<>();
+        for (Social.Found x : data.files) if (socialCat == Social.Cat.ALL || x.cat == socialCat) shown.add(x);
+        Collator coll = Collator.getInstance(Locale.CHINA);
+        if (socialSort == 1) shown.sort((a, b) -> Long.compare(b.size, a.size));
+        else if (socialSort == 2) shown.sort((a, b) -> coll.compare(a.name, b.name));
+        else shown.sort((a, b) -> Long.compare(b.time, a.time));
+        List<Entry> entries = new ArrayList<>(shown.size());
+        for (Social.Found x : shown) entries.add(new Entry(x.f, false, x.size, x.time));
+
+        ListView lv = new ListView(this);
+        lv.setAdapter(new BaseAdapter() {
+            @Override
+            public int getCount() {
+                return shown.size();
+            }
+
+            @Override
+            public Object getItem(int i) {
+                return shown.get(i);
+            }
+
+            @Override
+            public long getItemId(int i) {
+                return i;
+            }
+
+            @Override
+            public View getView(int i, View v, ViewGroup parent) {
+                if (v == null) v = makeFileRow();
+                FileHolder h = (FileHolder) v.getTag();
+                Social.Found x = shown.get(i);
+                Entry e = entries.get(i);
+                h.entry = e;
+                bindIcon(h, e);
+                h.name.setText(x.name);
+                h.meta.setText(fmtSize(x.size) + " · " + fmtDate(x.time) + " · " + x.source);
+                h.check.setVisibility(View.GONE);
+                h.more.setVisibility(View.VISIBLE);
+                h.more.setOnClickListener(m -> socialMenu(m, x));
+                h.line.setVisibility(i == shown.size() - 1 ? View.INVISIBLE : View.VISIBLE);
+                return v;
+            }
+        });
+        lv.setDivider(null);
+        lv.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        lv.setBackground(glass(14));
+        lv.setClipToOutline(true);
+        lv.setOnItemClickListener((pa, v, pos, id) -> socialOpen(shown.get(pos)));
+        FrameLayout box = new FrameLayout(this);
+        box.addView(lv, new FrameLayout.LayoutParams(-1, -2));
+        in.addView(box, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        TextView foot = text("只显示存到公共位置的文件 · 来自：" + TextUtils.join("、", new java.util.LinkedHashSet<>(data.scanned)), 11.5f, MUTED);
+        foot.setGravity(Gravity.CENTER);
+        in.addView(foot, margins(-1, -2, 0, 8, 0, 14));
+        setScreen(col);
+    }
+
+    private static boolean sameFiles(Social.Result a, Social.Result b) {
+        if (a == null || b == null || a.files.size() != b.files.size() || a.truncated != b.truncated) return false;
+        for (int i = 0; i < a.files.size(); i++) {
+            Social.Found x = a.files.get(i), y = b.files.get(i);
+            if (!x.f.equals(y.f) || x.size != y.size || x.time != y.time) return false;
+        }
+        return true;
+    }
+
+    private static String socialHelp(Social.App app) {
+        String how = app == Social.App.WECHAT
+                ? "在微信里打开文件 → 右上角「…」→「保存到手机」或「用其他应用打开」。\n图片、视频：长按 →「保存」。"
+                : "在 QQ 里打开文件 → 右上角「…」→「保存到手机」或「另存为」。\n图片、视频：长按 →「保存」。";
+        return "启封只能看到" + app.label + "放在公共位置的文件。\n\n"
+                + "怎么把文件放出来：\n" + how + "\n（不同版本按钮名字可能略有不同）\n\n"
+                + "为什么：安卓 11 起，系统不允许别的 App 读取" + app.label + "自己的文件夹，没保存出来的文件这里看不到。";
+    }
+
+    private void socialOpen(Social.Found x) {
+        if (!x.f.exists()) {
+            toast("这个文件已经不在了");
+            rescanSocial();
+            return;
+        }
+        if (x.cat == Social.Cat.ARCHIVE) loadArchive(x.f, x.name, false);
+        else openExternal(x.f);
+    }
+
+    private void socialMenu(View anchor, Social.Found x) {
+        List<File> one = Collections.singletonList(x.f);
+        List<Item> m = new ArrayList<>();
+        if (x.cat == Social.Cat.ARCHIVE) m.add(new Item("解压", R.drawable.ic_unzip, () -> socialOpen(x)));
+        m.add(new Item("打开所在文件夹", R.drawable.ic_folder, () -> {
+            File dir = x.f.getParentFile();
+            if (dir != null) openInFiles(dir, dir, dir.getName());
+        }));
+        m.add(new Item("分享", R.drawable.ic_share, () -> share(one)));
+        m.add(new Item("属性", R.drawable.ic_info, () -> showProps(x.f)));
+        Item del = new Item("删除", R.drawable.ic_trash, () -> confirmDelete(one, this::rescanSocial));
+        del.danger = true;
+        del.gap = true;
+        m.add(del);
+        showMenu(anchor, x.name, m);
+    }
+
+    private void rescanSocial() {
+        socialFresh.remove(socialApp);
+        if (screen == Screen.SOCIAL) showSocial();
+    }
+
+    /** 一键清理：当前 App、当前分类里，早于 3 个月 / 半年 / 1 年的文件，先进「最近删除」。 */
+    private void socialCleanDialog() {
+        Social.Result data = socialData.get(socialApp);
+        if (data == null) return;
+        long now = System.currentTimeMillis(), day = 24L * 3600 * 1000;
+        int[] days = {90, 182, 365};
+        String[] when = {"3 个月前的", "半年前的", "1 年前的"};
+        List<List<Social.Found>> groups = new ArrayList<>();
+        String[] items = new String[days.length];
+        for (int i = 0; i < days.length; i++) {
+            List<Social.Found> g = Social.olderThan(data.files, socialCat, now - days[i] * day);
+            groups.add(g);
+            items[i] = when[i] + "  ·  " + (g.isEmpty() ? "没有" : g.size() + " 个，" + fmtSize(Social.bytes(g)));
+        }
+        String where = socialApp.label + (socialCat == Social.Cat.ALL ? "" : "「" + socialCat.label + "」");
+        new AlertDialog.Builder(this)
+                .setTitle("清理" + where + "里的旧文件")
+                .setItems(items, (d, w) -> {
+                    List<Social.Found> g = groups.get(w);
+                    if (g.isEmpty()) {
+                        toast("没有这么旧的文件");
+                        return;
+                    }
+                    List<File> fs = new ArrayList<>(g.size());
+                    for (Social.Found x : g) fs.add(x.f);
+                    confirmDelete(fs, this::rescanSocial);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 苹果风格的分段按钮。 */
+    private View segmented(String[] labels, int sel, Consumer<Integer> on, float sp) {
+        LinearLayout seg = new LinearLayout(this);
+        seg.setBackground(round(0x1AFFFFFF, 10, 0));
+        seg.setPadding(px(2), px(2), px(2), px(2));
+        for (int i = 0; i < labels.length; i++) {
+            final int m = i;
+            boolean isOn = i == sel;
+            TextView t = text(labels[i], sp, isOn ? INK : MUTED);
+            t.setGravity(Gravity.CENTER);
+            t.setTypeface(isOn ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            t.setBackground(isOn ? round(0x3DFFFFFF, 8, 0) : null);
+            t.setClickable(true);
+            t.setOnClickListener(v -> on.accept(m));
+            seg.addView(t, new LinearLayout.LayoutParams(0, -1, 1));
+        }
+        return seg;
     }
 
     // ================= 页面：最近删除 =================
