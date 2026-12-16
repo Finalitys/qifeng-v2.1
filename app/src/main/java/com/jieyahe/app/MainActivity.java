@@ -1237,11 +1237,12 @@ public class MainActivity extends Activity {
         }
         col.addView(head);
 
-        // 选择压缩包：带暖色的玻璃卡片，图标、标题、说明都居中
+        // 选择压缩包：带暖色的玻璃卡片，四角结了一层霜；图标、标题、说明都居中
         LinearLayout big = vertical();
         big.setGravity(Gravity.CENTER);
         big.setPadding(px(16), px(18), px(16), px(18));
-        big.setBackground(ripple(new GlassDrawable(px(24), Math.max(1f, dp), 0x4DD97757, 0x1AD97757), fg(0x22)));
+        big.setBackground(ripple(new FrostDrawable(new GlassDrawable(px(24), Math.max(1f, dp), 0x4DD97757, 0x1AD97757),
+                px(24), dp, DARK), fg(0x22)));
         big.setClickable(true);
         ImageView plus = icon(R.drawable.ic_plus, ON_ACCENT, 50);
         plus.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
