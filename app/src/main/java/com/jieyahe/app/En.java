@@ -487,5 +487,6 @@ final class En {
         m.put("上次没解完", "Last extraction didn't finish");
         m.put("启封上次解压到一半被关掉了，这里面的文件不全：\n\n%s\n\n要删掉吗？会先放进「最近删除」，30 天内可以恢复。", "Qifeng was closed halfway through extracting, so the files here are incomplete:\n\n%s\n\nDelete? It goes to “Recently deleted” first and can be restored within 30 days.");
         m.put("留着", "Keep");
+        m.put("文件夹套得太深了，没法复制", "These folders are nested too deeply to copy");
     }
 }

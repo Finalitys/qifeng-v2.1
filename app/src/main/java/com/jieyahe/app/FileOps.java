@@ -100,13 +100,25 @@ final class FileOps {
     static File copy(File src, File dstDir, Archives.Progress p) throws IOException {
         if (isInside(dstDir, src)) throw new IOException(L.t("不能复制到自己里面"));
         File dst = unique(dstDir, src.getName());
-        copyInto(src, dst, p, 0);
+        copyWhole(src, dst, p);
         return dst;
+    }
+
+    /** dst 是刚取的新名字：复制到一半取消或出错，就把它清掉，不留看着完整、其实不全的文件。 */
+    private static void copyWhole(File src, File dst, Archives.Progress p) throws IOException {
+        boolean ok = false;
+        try {
+            copyInto(src, dst, p, 0);
+            ok = true;
+        } finally {
+            if (!ok) deleteRecursive(dst);
+        }
     }
 
     private static void copyInto(File src, File dst, Archives.Progress p, int depth) throws IOException {
         if (p.cancelled()) throw new Archives.CancelledException();
-        if (depth > 64 || isLink(src)) return;
+        if (isLink(src)) return;
+        if (depth > 64) throw new IOException(L.t("文件夹套得太深了，没法复制"));
         if (src.isDirectory()) {
             if (!dst.mkdirs() && !dst.isDirectory()) throw new IOException(L.t("无法创建文件夹：") + dst.getName());
             File[] kids = src.listFiles();
@@ -125,7 +137,7 @@ final class FileOps {
         if (isInside(dstDir, src)) throw new IOException(L.t("不能移动到自己里面"));
         File dst = unique(dstDir, src.getName());
         if (src.renameTo(dst)) return dst;
-        copyInto(src, dst, p, 0);
+        copyWhole(src, dst, p);      // 没复制全会报错，走不到下面的删除
         deleteRecursive(src);
         return dst;
     }

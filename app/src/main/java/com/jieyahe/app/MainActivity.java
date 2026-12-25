@@ -816,7 +816,14 @@ public class MainActivity extends Activity {
                     if (in == null) throw new Archives.FriendlyException(L.t("读不到这个文件"));
                     byte[] buf = new byte[64 * 1024];
                     int r;
-                    while ((r = in.read(buf)) != -1) out.write(buf, 0, r);
+                    long since = 0;
+                    while ((r = in.read(buf)) != -1) {
+                        out.write(buf, 0, r);
+                        if ((since += r) < 32L * 1024 * 1024) continue;
+                        since = 0;                       // 每复制 32 MB 看一眼剩余空间，别把手机塞满
+                        long left = tmp.getUsableSpace();
+                        if (left > 0 && left < KEEP_FREE) throw new Archives.FriendlyException(L.t("手机存储空间不够了，清理一些再试。"));
+                    }
                 }
                 // 「用其他应用打开」什么文件都可能送过来：不是压缩包就问要不要保存到手机
                 boolean isArchive = Archives.detect(tmp, name) != Archives.Kind.UNKNOWN;
@@ -1182,6 +1189,7 @@ public class MainActivity extends Activity {
                 if (got <= 1) deleteRecursive(out);
                 ui.post(() -> {
                     hideWorking();
+                    if (isFinishing() || isDestroyed()) return;
                     if (got > 1) {
                         new AlertDialog.Builder(this)
                                 .setTitle(L.t("没能全部解压"))
@@ -1382,6 +1390,7 @@ public class MainActivity extends Activity {
     }
 
     private void askPassword(boolean wrong, Runnable ok, Runnable onCancel) {
+        if (isFinishing() || isDestroyed()) return;
         EditText et = field(L.t("输入密码"), true);
         FrameLayout wrap = new FrameLayout(this);
         wrap.setPadding(px(22), px(8), px(22), 0);
@@ -4343,8 +4352,14 @@ public class MainActivity extends Activity {
                 .setTitle(L.t("彻底删除「") + it.file.getName() + L.t("」？"))
                 .setMessage(L.t("彻底删除后就找不回来了。"))
                 .setPositiveButton(L.t("彻底删除"), (d, w) -> {
-                    trash.purge(it);
-                    showTrash();
+                    showWorking(L.t("正在删除…"), false);     // 大文件夹删得久，放后台，免得界面卡死
+                    exec.execute(() -> {
+                        trash.purge(it);
+                        ui.post(() -> {
+                            hideWorking();
+                            showTrash();
+                        });
+                    });
                 })
                 .setNegativeButton(L.t("取消"), null)
                 .show());
@@ -4615,6 +4630,7 @@ public class MainActivity extends Activity {
                 File out = Archives.resolve(dir, it.path);
                 ui.post(() -> {
                     hideWorking();
+                    if (isFinishing() || isDestroyed()) return;
                     if (out != null && out.isFile()) done.accept(out);
                     else toast(L.t("打不开这个文件"));
                 });

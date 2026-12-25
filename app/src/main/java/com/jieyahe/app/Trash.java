@@ -83,10 +83,22 @@ final class Trash {
             if (!h.isDirectory()) continue;
             Item it = read(h);
             if (it != null) out.add(it);
-            else FileOps.deleteRecursive(h);      // 空的或者坏掉的记录，顺手清掉
+            else dropEmpty(h);
         }
         out.sort((a, b) -> Long.compare(b.time, a.time));
         return out;
+    }
+
+    /**
+     * 清掉空记录。刚建好的可能正有文件在搬进来，先不动；
+     * 而且只删空文件夹，里面万一有东西就删不掉，绝不会带走用户的文件。
+     */
+    private static void dropEmpty(File h) {
+        if (System.currentTimeMillis() - h.lastModified() < 10 * 60_000) return;
+        String[] kids = h.list();
+        if (kids == null || kids.length > 1 || (kids.length == 1 && !kids[0].equals(".origin"))) return;
+        new File(h, ".origin").delete();
+        h.delete();
     }
 
     private static Item read(File h) {

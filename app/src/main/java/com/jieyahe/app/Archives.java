@@ -402,6 +402,7 @@ final class Archives {
                     }
                     p.onFile(nameOf(e));
                     ensureParent(dst);
+                    boolean ok = false;
                     try (OutputStream o = new FileOutputStream(dst)) {
                         if (e.hasStream()) {
                             int r;
@@ -411,6 +412,9 @@ final class Archives {
                                 p.onBytes(r);
                             }
                         }
+                        ok = true;
+                    } finally {
+                        if (!ok) dst.delete();
                     }
                 }
             } catch (PasswordRequiredException e) {
@@ -724,6 +728,7 @@ final class Archives {
     static void writeTo(InputStream in, File dst, Progress p) throws IOException {
         ensureParent(dst);
         byte[] buf = new byte[64 * 1024];
+        boolean ok = false;
         try (OutputStream o = new FileOutputStream(dst)) {
             int r;
             while ((r = in.read(buf)) != -1) {
@@ -731,6 +736,9 @@ final class Archives {
                 o.write(buf, 0, r);
                 p.onBytes(r);
             }
+            ok = true;
+        } finally {
+            if (!ok) dst.delete();      // 只写了一半的不留，免得以为是好的
         }
     }
 
