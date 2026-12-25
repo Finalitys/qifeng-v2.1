@@ -478,5 +478,11 @@ final class En {
         m.put("已停下", "Stopped");
         m.put("解压好了 %d 个", "Extracted %d");
         m.put("去看看", "Show me");
+        // v3.1 回到文件所在的文件夹、改名保存
+        m.put("这个文件还在别的 App 里，启封进不去它的文件夹。可以改个名字，存到手机的 Download/启封 文件夹。", "This file is still inside another app, and Qifeng can't open that folder. You can rename it and save it to Download/启封 on your phone.");
+        m.put("保存", "Save");
+        m.put("直接返回", "Just go back");
+        m.put("文件名", "File name");
+        m.put("这不是压缩包，已打开它所在的文件夹", "Not an archive. Opened the folder it's in");
     }
 }

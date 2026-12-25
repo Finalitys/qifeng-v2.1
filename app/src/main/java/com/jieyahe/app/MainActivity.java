@@ -180,6 +180,7 @@ public class MainActivity extends Activity {
     private File archFile;
     private String archName;
     private boolean archTemp;
+    private boolean archOutside;       // 是别的 App（微信、文件管理……）用「打开方式」送来的
     private Archives.Kind archKind;
     private char[] password;
     private List<Archives.Item> items;
@@ -501,8 +502,10 @@ public class MainActivity extends Activity {
                 showArchive();
                 return;
             }
+            final File folderOf = archOutside && !archTemp ? archFile : null;
             closeArchive();
-            if (archiveFrom == Screen.SOCIAL) showSocial();
+            if (folderOf != null) openFolderOf(folderOf);      // 从别的 App 打开的：回到文件所在的文件夹
+            else if (archiveFrom == Screen.SOCIAL) showSocial();
             else if (archiveFrom == Screen.BIG) showBig();
             else if (archiveFrom == Screen.DUP) showDup();
             else showHome();
@@ -666,7 +669,7 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (req == REQ_PICK && res == RESULT_OK && data != null && data.getData() != null) {
-            openArchiveUri(data.getData());
+            openArchiveUri(data.getData(), false);
         } else if (req == REQ_IMPORT && res == RESULT_OK && data != null) {
             List<Uri> uris = new ArrayList<>();
             ClipData cd = data.getClipData();
@@ -727,16 +730,54 @@ public class MainActivity extends Activity {
             toast(L.t("正在忙，等一下再打开"));
             return;
         }
-        openArchiveUri(u);
+        openArchiveUri(u, true);
     }
 
-    /** 先把文件复制到 App 缓存里，方便各种格式随机读取。 */
-    private void openArchiveUri(Uri uri) {
+    /**
+     * 别的 App 送来的文件，如果本来就在手机的公共文件夹里，找出它在哪（这样不用复制，还能回到那个文件夹）。
+     * 在微信自己的私有文件夹里的看不到，返回 null。
+     */
+    private File publicFile(Uri uri) {
+        File storage = Environment.getExternalStorageDirectory();
+        try (android.os.ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(uri, "r")) {
+            if (fd == null) return null;
+            String rel = FileOps.storagePath(android.system.Os.readlink("/proc/self/fd/" + fd.getFd()), storage.getName());
+            if (rel == null) return null;
+            File f = new File(storage, rel);
+            if (!f.isFile() || !f.canRead() || f.length() != fd.getStatSize()) return null;
+            File dir = f.getParentFile();
+            return dir != null && dir.list() != null ? f : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void openFolderOf(File f) {
+        openInFiles(Environment.getExternalStorageDirectory(), f.getParentFile(), L.t("手机内部存储"));
+    }
+
+    /** 先把文件复制到 App 缓存里，方便各种格式随机读取。outside：别的 App 送来的。 */
+    private void openArchiveUri(Uri uri, boolean outside) {
         showWorking(L.t("正在读取…"), false);
         exec.execute(() -> {
             File tmp = new File(getCacheDir(), "in_" + System.currentTimeMillis());
             try {
                 String name = queryName(uri);
+                final File real = outside ? publicFile(uri) : null;
+                if (real != null) {
+                    boolean arc = Archives.detect(real, real.getName()) != Archives.Kind.UNKNOWN;
+                    ui.post(() -> {
+                        hideWorking();
+                        if (arc) {
+                            loadArchive(real, real.getName(), false);
+                            archOutside = true;
+                        } else {
+                            toast(L.t("这不是压缩包，已打开它所在的文件夹"));
+                            openFolderOf(real);
+                        }
+                    });
+                    return;
+                }
                 try (InputStream in = getContentResolver().openInputStream(uri);
                      OutputStream out = new FileOutputStream(tmp)) {
                     if (in == null) throw new Archives.FriendlyException(L.t("读不到这个文件"));
@@ -748,8 +789,12 @@ public class MainActivity extends Activity {
                 boolean isArchive = Archives.detect(tmp, name) != Archives.Kind.UNKNOWN;
                 ui.post(() -> {
                     hideWorking();
-                    if (isArchive) loadArchive(tmp, name, true);
-                    else showReceived(tmp, name);
+                    if (isArchive) {
+                        loadArchive(tmp, name, true);
+                        archOutside = outside;
+                    } else {
+                        showReceived(tmp, name);
+                    }
                 });
             } catch (Throwable t) {
                 tmp.delete();
@@ -763,13 +808,45 @@ public class MainActivity extends Activity {
 
     /** 别的 App 送来的不是压缩包：可以保存到 Download/启封（微信、QQ 里的文件就能拿出来了）。 */
     private void showReceived(File tmp, String name) {
-        String n = TextUtils.isEmpty(name) ? tmp.getName() : name.replace('/', '_');
+        saveDialog(TextUtils.isEmpty(name) ? tmp.getName() : name,
+                L.t("这不是压缩包，启封解不开。\n\n可以把它保存到手机的 Download/启封 文件夹，以后在「文件管理」里随时能找到。"),
+                n -> saveReceived(tmp, n), L.t("取消"), tmp::delete, tmp::delete);
+    }
+
+    /** 压缩包页点左上角箭头：文件还在微信这类 App 里，回不去它的文件夹，就问要不要改个名字存出来。 */
+    private void leaveReceived() {
+        saveDialog(archName, L.t("这个文件还在别的 App 里，启封进不去它的文件夹。可以改个名字，存到手机的 Download/启封 文件夹。"), n -> {
+            File tmp = archFile;
+            if (tmp == null) return;
+            archFile = null;      // 先拿走，closeArchive 就不会删掉它
+            closeArchive();
+            showHome();
+            saveReceived(tmp, n);
+        }, L.t("直接返回"), this::handleBack, null);
+    }
+
+    /** 可以改名的「保存到手机」窗口。 */
+    private void saveDialog(String name, String msg, Consumer<String> save, String noText, Runnable no, Runnable cancelled) {
+        final String def = Archives.cleanName(Archives.realName(name));
+        EditText et = field(L.t("文件名"), false);
+        et.setText(def);
+        int dot = def.lastIndexOf('.');
+        et.setSelection(dot > 0 ? dot : def.length());
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(px(22), px(8), px(22), 0);
+        wrap.addView(et);
         new AlertDialog.Builder(this)
-                .setTitle(n)
-                .setMessage(L.t("这不是压缩包，启封解不开。\n\n可以把它保存到手机的 Download/启封 文件夹，以后在「文件管理」里随时能找到。"))
-                .setPositiveButton(L.t("保存到手机"), (d, w) -> saveReceived(tmp, n))
-                .setNegativeButton(L.t("取消"), (d, w) -> tmp.delete())
-                .setOnCancelListener(d -> tmp.delete())
+                .setTitle(L.t("保存到手机"))
+                .setMessage(msg)
+                .setView(wrap)
+                .setPositiveButton(L.t("保存"), (d, w) -> {
+                    String n = Archives.cleanName(et.getText().toString().trim());
+                    save.accept(n.isEmpty() || n.equals(".") || n.equals("..") ? def : n);
+                })
+                .setNegativeButton(noText, (d, w) -> no.run())
+                .setOnCancelListener(d -> {
+                    if (cancelled != null) cancelled.run();
+                })
                 .show();
     }
 
@@ -846,6 +923,7 @@ public class MainActivity extends Activity {
 
     private void closeArchive() {
         if (archTemp && archFile != null) archFile.delete();
+        archOutside = false;
         archFile = null;
         archName = null;
         items = null;
@@ -2618,9 +2696,10 @@ public class MainActivity extends Activity {
     private void renameDialog(File f) {
         EditText et = field(L.t("新名字"), false);
         String n = f.getName();
-        et.setText(n);
-        int dot = f.isDirectory() ? -1 : n.lastIndexOf('.');
-        et.setSelection(0, dot > 0 ? dot : n.length());
+        String fixed = f.isDirectory() ? n : Archives.realName(n);   // xxx.apk.1 直接帮忙填好 xxx.apk
+        et.setText(fixed);
+        int dot = f.isDirectory() ? -1 : fixed.lastIndexOf('.');
+        et.setSelection(0, dot > 0 ? dot : fixed.length());
         FrameLayout wrap = new FrameLayout(this);
         wrap.setPadding(px(22), px(8), px(22), 0);
         wrap.addView(et);
@@ -4255,6 +4334,7 @@ public class MainActivity extends Activity {
         closeMenuNow();
         LinearLayout col = vertical();
         LinearLayout bar = (LinearLayout) topBar(archName, null);
+        if (archOutside && archTemp && !archPicking) bar.getChildAt(0).setOnClickListener(v -> leaveReceived());
         col.addView(bar);
 
         int files = 0;
@@ -5118,6 +5198,7 @@ public class MainActivity extends Activity {
     }
 
     private void alert(String title, String msg) {
+        if (isFinishing() || isDestroyed()) return;      // 启封已经被划掉了，再弹窗会闪退
         new AlertDialog.Builder(this).setTitle(title).setMessage(msg).setPositiveButton(L.t("好"), null).show();
     }
 

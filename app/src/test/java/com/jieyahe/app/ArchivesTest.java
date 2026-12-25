@@ -221,6 +221,55 @@ public class ArchivesTest {
         }
     }
 
+    /** 解 7z 到一半启封被划掉（线程被打断），要当成取消，才会清掉半截文件夹。 */
+    @Test(timeout = 20_000)
+    public void interruptedCountsAsCancel() throws Exception {
+        File src = TestFiles.write(new File(tmp.newFolder(), "a.bin"), TestFiles.random(3_000_000, 5));
+        File arc = new File(tmp.getRoot(), "i.7z");
+        FileOps.sevenZ(Arrays.asList(src), arc, TestFiles.GO);
+        File out = tmp.newFolder("iout");
+        Throwable[] got = {null};
+        Thread t = new Thread(() -> {
+            try (Archives.Engine e = Archives.open(arc, "i.7z", Archives.Kind.SEVEN_Z, null)) {
+                e.extract(out, new Archives.Progress() {
+                    public boolean cancelled() { return false; }
+                    public void onFile(String n) { Thread.currentThread().interrupt(); }
+                    public void onBytes(long n) {}
+                });
+            } catch (Throwable x) {
+                got[0] = x;
+            }
+        });
+        t.start();
+        t.join();
+        assertNotNull("应该被打断", got[0]);
+        assertNotNull("要算作取消，实际是 " + got[0], Archives.findCancel(got[0]));
+        assertNull("普通错误不能算取消", Archives.findCancel(new java.io.IOException("坏了")));
+    }
+
+    @Test
+    public void wechatApkName() {
+        assertEquals("启封-v3.0.apk", Archives.realName("启封-v3.0.apk.1"));
+        assertEquals("a.APK", Archives.realName("a.APK.12"));
+        for (String n : new String[]{"a.apk", "a.zip", "a.7z.001", "a.apk.zip", ".apk.1", "v1.1"}) assertEquals(n, Archives.realName(n));
+    }
+
+    @Test
+    public void findsPublicFolder() {
+        assertEquals("Download/WeiXin/a.zip", FileOps.storagePath("/storage/emulated/0/Download/WeiXin/a.zip", "0"));
+        assertEquals("Download/a.zip", FileOps.storagePath("/data/media/0/Download/a.zip", "0"));
+        assertEquals("Download/a.zip", FileOps.storagePath("/mnt/user/0/emulated/0/Download/a.zip", "0"));
+        for (String bad : new String[]{
+                "/storage/emulated/0/Android/data/com.tencent.mm/MicroMsg/Download/a.apk.1",   // 微信私有的
+                "/data/data/com.jieyahe.app/files/crash/x.txt",                                // 启封自己的
+                "/storage/emulated/999/Download/a.zip",                                        // 微信分身
+                "/storage/emulated/0/Download/../../x", "pipe:[123]", "/storage/emulated/0/"}) {
+            assertNull(bad, FileOps.storagePath(bad, "0"));
+        }
+        assertNull(FileOps.storagePath(null, "0"));
+        assertNull(FileOps.storagePath("/storage/emulated/0/a", "sdcard"));
+    }
+
     @Test
     public void splitNames() {
         assertTrue(Archives.isSplitName("movie.part1.rar"));

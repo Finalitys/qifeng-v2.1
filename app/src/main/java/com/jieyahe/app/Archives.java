@@ -686,6 +686,14 @@ final class Archives {
         return f;
     }
 
+    private static final Pattern APK_TAIL = Pattern.compile("(?i)^(.+\\.apk)\\.\\d{1,2}$");
+
+    /** 微信会把 xxx.apk 改名成 xxx.apk.1（防止直接安装）：还原成本来的名字。别的名字不动。 */
+    static String realName(String name) {
+        Matcher m = APK_TAIL.matcher(name);
+        return m.matches() ? m.group(1) : name;
+    }
+
     /** 替换安卓存储不允许的字符，并控制文件名长度。 */
     static String cleanName(String s) {
         StringBuilder b = new StringBuilder(s.length());
@@ -749,6 +757,8 @@ final class Archives {
     static CancelledException findCancel(Throwable t) {
         for (int i = 0; t != null && i < 10; i++, t = t.getCause()) {
             if (t instanceof CancelledException) return (CancelledException) t;
+            // 解到一半启封被划掉：线程被打断，读 7z 时会报这个，也算取消
+            if (t instanceof java.nio.channels.ClosedByInterruptException) return new CancelledException();
         }
         return null;
     }

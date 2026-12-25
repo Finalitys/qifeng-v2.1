@@ -55,6 +55,21 @@ final class FileOps {
         }
     }
 
+    /**
+     * 别的 App 送来的文件，系统告诉我们的真实位置（link）换成手机存储里的相对路径。
+     * user 是手机用户编号（一般是 0）。不在公共存储里、或在别人的私有文件夹（Android/data）里，返回 null。
+     */
+    static String storagePath(String link, String user) {
+        if (link == null || !user.matches("\\d+")) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("^(?:/storage/emulated|/data/media|/mnt/[a-z_]+/\\d+/emulated)/" + user + "/(.+)$").matcher(link);
+        if (!m.matches()) return null;
+        String rel = m.group(1), low = rel.toLowerCase(java.util.Locale.ROOT);
+        if (low.startsWith("android/data/") || low.startsWith("android/obb/")) return null;
+        for (String part : rel.split("/")) if (part.equals("..")) return null;
+        return rel;
+    }
+
     /** 文件夹里重名时自动改成「名字 (2).后缀」。 */
     static File unique(File dir, String name) {
         File f = new File(dir, name);
