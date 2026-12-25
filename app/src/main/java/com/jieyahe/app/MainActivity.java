@@ -139,6 +139,7 @@ public class MainActivity extends Activity {
     static final int REQ_PICK = 1;
     static final int REQ_PERM = 2;
     static final int REQ_IMPORT = 3;
+    static final int REQ_NOTIFY = 5;
     static final int REQ_CAMERA = 4;
 
     static final String[] SORTS = {"默认", "名称", "日期", "类型", "大小"};
@@ -280,7 +281,12 @@ public class MainActivity extends Activity {
 
     // 进度遮罩
     private FrameLayout overlay;
-    private TextView ovDetail, ovPercent, ovCancel;
+    private TextView ovTitle, ovDetail, ovPercent, ovCancel;
+    private boolean resumed;           // 现在看不看得见启封
+    private boolean keptAlive;         // 这次的活已经请系统「先别关」了
+    private long notifiedAt;           // 通知栏进度上次更新的时间
+    private final Runnable keepAliveLater = this::keepAlive;
+    private final Runnable askNotifyLater = this::askNotify;
     private ProgressBar ovBar;
     private String ovVerb = L.t("已解出");
     private boolean busy;
@@ -448,14 +454,26 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+        resumed = false;
+        if (busy && ovCancel != null) keepAlive();   // 趁还看得见赶紧启动，切走后系统就不让了
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
+        WorkService.clearDone(this);
         if (screen == Screen.HOME && !busy && menuLayer == null) showHome();
     }
 
     @Override
     protected void onDestroy() {
         cancel = true;
+        ui.removeCallbacks(keepAliveLater);
+        ui.removeCallbacks(askNotifyLater);
+        if (keptAlive) WorkService.stop(this);
         exec.shutdownNow();
         listExec.shutdownNow();
         scanExec.shutdownNow();
@@ -1068,6 +1086,161 @@ public class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    // ---------- 批量解压 ----------
+
+    private static boolean anyArchive(java.util.Collection<File> files) {
+        for (File f : files) if (Archives.isArchiveName(f.getName()) && f.isFile()) return true;
+        return false;
+    }
+
+    private void batchExtract(List<File> src) {
+        if (Build.VERSION.SDK_INT <= 29
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            pendingAfterPermission = () -> batchExtract(src);
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_PERM);
+            return;
+        }
+        final List<File> arcs = Batch.plan(src);
+        if (arcs.isEmpty()) {
+            toast(L.t("选中的里面没有压缩包"));
+            return;
+        }
+        if (arcs.size() == 1) {      // 只有一个：照常打开，能先看里面有什么
+            endPicking();
+            loadArchive(arcs.get(0), arcs.get(0).getName(), false);
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(L.f("%d 个压缩包，解压到哪里？", arcs.size()))
+                .setItems(new String[]{L.t("各自压缩包的旁边"), "Download/启封", L.t("其他位置…")}, (d, i) -> {
+                    if (i == 0) runBatch(jobs(arcs, null), null);
+                    else if (i == 1) runBatch(jobs(arcs, outputRoot()), null);
+                    else pickFolder(L.t("解压到哪里"), outputRoot(), dir -> runBatch(jobs(arcs, dir), null));
+                })
+                .setNegativeButton(L.t("取消"), null)
+                .show();
+    }
+
+    /** root 为 null：解压到每个压缩包自己的旁边。 */
+    private static List<Batch.Job> jobs(List<File> arcs, File root) {
+        List<Batch.Job> out = new ArrayList<>();
+        for (File f : arcs) out.add(new Batch.Job(f, root != null ? root : f.getParentFile()));
+        return out;
+    }
+
+    private void endPicking() {
+        selecting = false;
+        selected.clear();
+        picking = false;
+        picked.clear();
+    }
+
+    private void runBatch(List<Batch.Job> jobs, char[] pw) {
+        cancel = false;
+        showWorking(L.t("正在解压…"), true);
+        ovVerb = L.t("已解出");
+        exec.execute(() -> {
+            final long[] done = {0}, total = {-1}, last = {0};
+            final int[] count = {0};
+            Archives.Progress p = new Archives.Progress() {
+                private String cur = "";
+
+                @Override
+                public boolean cancelled() {
+                    return cancel;
+                }
+
+                @Override
+                public void onFile(String n) {
+                    cur = n;
+                    count[0]++;
+                    tick();
+                }
+
+                @Override
+                public void onBytes(long n) {
+                    done[0] += n;
+                    tick();
+                }
+
+                private void tick() {
+                    long now = SystemClock.uptimeMillis();
+                    if (now - last[0] < 80) return;
+                    last[0] = now;
+                    final long d = done[0], t = total[0];
+                    final int c = count[0];
+                    final String s = cur;
+                    ui.post(() -> updateWorking(d, t, c, s));
+                }
+            };
+            Batch.run(jobs, pw, File::getUsableSpace, p, (i, j, t) -> {
+                done[0] = 0;
+                count[0] = 0;
+                total[0] = t;
+                ui.post(() -> {
+                    if (overlay != null) ovTitle.setText(L.f("正在解压第 %d 个，共 %d 个", i + 1, jobs.size()));
+                });
+            });
+            ui.post(() -> {
+                hideWorking();
+                if (isDestroyed()) return;
+                endPicking();
+                if (screen == Screen.SOCIAL) showSocial();
+                else refreshFiles();
+                batchResult(jobs);
+            });
+        });
+    }
+
+    private void batchResult(List<Batch.Job> jobs) {
+        int ok = 0;
+        Batch.Job first = null;
+        List<Batch.Job> locked = new ArrayList<>();
+        boolean wrong = false, stopped = false;
+        List<String> bad = new ArrayList<>();
+        for (Batch.Job j : jobs) {
+            String why = null;
+            switch (j.state) {
+                case OK:
+                    ok++;
+                    if (first == null) first = j;
+                    break;
+                case NEED_PASSWORD: why = L.t("需要密码"); locked.add(j); break;
+                case WRONG_PASSWORD: why = L.t("密码不对"); locked.add(j); wrong = true; break;
+                case SUSPICIOUS: why = L.t("解压后大得离谱，没有解。确定可信的话，单独点开它"); break;
+                case NO_SPACE: why = L.t("手机空间不够"); break;
+                case FAILED: why = splitAware(j.file.getName(), j.error); break;
+                default: stopped = true; why = L.t("没有解"); break;
+            }
+            if (why != null) bad.add("· " + j.file.getName() + "\n  " + why.replace("\n", " "));
+        }
+        StringBuilder msg = new StringBuilder();
+        if (bad.isEmpty()) {
+            msg.append(L.t("每个压缩包都放在自己的文件夹里。"));
+        } else {
+            msg.append(L.f("有 %d 个没解：", bad.size())).append("\n\n");
+            msg.append(TextUtils.join("\n", bad.subList(0, Math.min(30, bad.size()))));
+            if (bad.size() > 30) msg.append("\n…");
+        }
+        final File go = first == null ? null : ok == 1 ? first.out : first.root;
+        final boolean w = wrong;
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle(stopped && ok == 0 ? L.t("已停下") : L.f("解压好了 %d 个", ok))
+                .setMessage(msg)
+                .setNegativeButton(L.t("好"), null);
+        if (go != null) b.setPositiveButton(L.t("去看看"), (d, x) -> showResult(go));
+        if (!locked.isEmpty()) {
+            b.setNeutralButton(L.t("输入密码"), (d, x) -> askPassword(w, () -> {
+                char[] pw = password;
+                password = null;
+                List<Batch.Job> again = new ArrayList<>();
+                for (Batch.Job j : locked) again.add(new Batch.Job(j.file, j.root));
+                runBatch(again, pw);
+            }, null));
+        }
+        b.show();
     }
 
     /** 解压完打开结果：还在当前位置里就留在当前位置，否则去「我的文件夹」。 */
@@ -1802,6 +1975,7 @@ public class MainActivity extends Activity {
         if (fmTitle != null) fmTitle.setText(selected.isEmpty() ? L.t("选择项目") : L.t("已选 ") + selected.size() + L.t(" 项"));
         if (fmBar != null) {
             boolean any = !selected.isEmpty();
+            fmExtract.setVisibility(anyArchive(selected) ? View.VISIBLE : View.GONE);
             for (int i = 0; i < fmBar.getChildCount(); i++) {
                 View b = fmBar.getChildAt(i);
                 b.setEnabled(any);
@@ -1810,11 +1984,16 @@ public class MainActivity extends Activity {
         }
     }
 
+    private View fmExtract;
+
     private View selectionBar() {
         fmBar = new LinearLayout(this);
         fmBar.setBackground(round(MENU, 18, fg(0x24)));
         fmBar.setElevation(px(10));
         fmBar.setPadding(px(4), px(6), px(4), px(6));
+        fmExtract = barButton(R.drawable.ic_unzip, L.t("解压"), ACCENT, () -> batchExtract(new ArrayList<>(selected)));
+        fmExtract.setVisibility(anyArchive(selected) ? View.VISIBLE : View.GONE);   // 选了压缩包才出现
+        fmBar.addView(fmExtract, new LinearLayout.LayoutParams(0, -2, 1));
         fmBar.addView(barButton(R.drawable.ic_compress, L.t("压缩"), INK, () -> compressDialog(new ArrayList<>(selected))), new LinearLayout.LayoutParams(0, -2, 1));
         fmBar.addView(barButton(R.drawable.ic_copy, L.t("复制"), INK, () -> setClip(new ArrayList<>(selected), false)), new LinearLayout.LayoutParams(0, -2, 1));
         fmBar.addView(barButton(R.drawable.ic_cut, L.t("剪切"), INK, () -> setClip(new ArrayList<>(selected), true)), new LinearLayout.LayoutParams(0, -2, 1));
@@ -3297,6 +3476,8 @@ public class MainActivity extends Activity {
         b.setPadding(px(16), px(6), px(4), px(6));
         TextView count = text("", 14, INK);
         b.addView(count, new LinearLayout.LayoutParams(0, -2, 1));
+        View unzip = barButton(R.drawable.ic_unzip, L.t("解压"), ACCENT, () -> batchExtract(new ArrayList<>(picked)));
+        b.addView(unzip, new LinearLayout.LayoutParams(px(72), -2));
         View share = barButton(R.drawable.ic_share, L.t("分享"), INK, () -> share(new ArrayList<>(picked)));
         View del = barButton(R.drawable.ic_trash, L.t("删除"), RED, () -> confirmDelete(new ArrayList<>(picked), () -> {
             picking = false;
@@ -3308,6 +3489,7 @@ public class MainActivity extends Activity {
         pickUi = () -> {
             count.setText(picked.isEmpty() ? L.t("选择项目") : L.t("已选 ") + picked.size() + L.t(" 项"));
             boolean any = !picked.isEmpty();
+            unzip.setVisibility(anyArchive(picked) ? View.VISIBLE : View.GONE);
             for (View v : new View[]{share, del}) {
                 v.setEnabled(any);
                 v.setAlpha(any ? 1f : 0.35f);
@@ -4491,7 +4673,8 @@ public class MainActivity extends Activity {
         card.setElevation(px(8));
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        titleRow.addView(serif(title, 18, INK), new LinearLayout.LayoutParams(0, -2, 1));
+        ovTitle = serif(title, 18, INK);
+        titleRow.addView(ovTitle, new LinearLayout.LayoutParams(0, -2, 1));
         View ke = mascotOn() ? Mascot.working(this, dp) : null;
         if (ke != null) titleRow.addView(ke);
         card.addView(titleRow);
@@ -4513,12 +4696,10 @@ public class MainActivity extends Activity {
 
         if (cancellable) {
             ovCancel = button(L.t("取消"), false);
-            ovCancel.setOnClickListener(v -> {
-                cancel = true;
-                ovCancel.setText(L.t("正在取消…"));
-                ovCancel.setEnabled(false);
-            });
+            ovCancel.setOnClickListener(v -> cancelWork());
             card.addView(ovCancel, margins(-1, px(46), 0, 16, 0, 0));
+            ui.postDelayed(keepAliveLater, 1000);    // 一秒内能干完的小活，不打扰通知栏
+            ui.postDelayed(askNotifyLater, 3000);
         } else {
             ovCancel = null;
         }
@@ -4529,8 +4710,38 @@ public class MainActivity extends Activity {
         root.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
     }
 
+    private void cancelWork() {
+        cancel = true;
+        if (ovCancel == null) return;
+        ovCancel.setText(L.t("正在取消…"));
+        ovCancel.setEnabled(false);
+    }
+
+    /** 请系统在切出去、锁屏时也别停。 */
+    private void keepAlive() {
+        ui.removeCallbacks(keepAliveLater);
+        if (keptAlive || !busy || overlay == null) return;
+        keptAlive = true;
+        notifiedAt = 0;
+        WorkService.start(this, ovTitle.getText().toString(), this::cancelWork);
+    }
+
+    /** 安卓 13 起，显示通知要用户同意。活干得久才问，而且只问一次；不同意也照样在后台解压，只是看不到进度。 */
+    private void askNotify() {
+        if (Build.VERSION.SDK_INT < 33 || !busy || !resumed || prefs.getBoolean("askedNotify", false)) return;
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return;
+        prefs.edit().putBoolean("askedNotify", true).apply();
+        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFY);
+    }
+
     private void updateWorking(long done, long total, int files, String name) {
         if (overlay == null) return;
+        long now = SystemClock.uptimeMillis();
+        if (keptAlive && now - notifiedAt >= 1000) {     // 通知栏一秒更新一次就够，省电
+            notifiedAt = now;
+            WorkService.update(this, ovTitle.getText().toString(), total > 0 ? (int) Math.min(1000, done * 1000 / total) : -1,
+                    total > 0 ? fmtSize(done) + " / " + fmtSize(total) : fmtSize(done));
+        }
         if (total > 0) {
             ovBar.setIndeterminate(false);
             int pm = (int) Math.min(1000, done * 1000 / total);
@@ -4546,6 +4757,13 @@ public class MainActivity extends Activity {
         if (overlay != null) root.removeView(overlay);
         overlay = null;
         busy = false;
+        ui.removeCallbacks(keepAliveLater);
+        ui.removeCallbacks(askNotifyLater);
+        if (keptAlive) {
+            keptAlive = false;
+            WorkService.stop(this);
+            if (!resumed && !cancel && !isDestroyed()) WorkService.done(this);   // 人不在，留个通知
+        }
     }
 
     // ================= 列表（首页、压缩包内容） =================
@@ -4927,7 +5145,7 @@ public class MainActivity extends Activity {
         return out;
     }
 
-    private static File uniqueDir(File parent, String name) {
+    static File uniqueDir(File parent, String name) {
         File f = new File(parent, name);
         for (int i = 2; f.exists(); i++) f = new File(parent, name + " (" + i + ")");
         return f;

@@ -462,5 +462,21 @@ final class En {
         m.put("选聊天 App 存文件的文件夹", "Choose the folder your chat app saves to");
         m.put("选这里", "Choose here");
         m.put("闪退记录", "Crash log");
+        // v3.0 后台解压、批量解压
+        m.put("启封忙完了", "Qifeng is done");
+        m.put("点开看看结果", "Tap to see the result");
+        m.put("解压进度", "Extraction progress");
+        m.put("选中的里面没有压缩包", "No archives in your selection");
+        m.put("%d 个压缩包，解压到哪里？", "Extract %d archives to…");
+        m.put("各自压缩包的旁边", "Next to each archive");
+        m.put("其他位置…", "Somewhere else…");
+        m.put("正在解压第 %d 个，共 %d 个", "Extracting %d of %d");
+        m.put("解压后大得离谱，没有解。确定可信的话，单独点开它", "Skipped: it would expand to a suspiciously large size. If you trust it, open it on its own");
+        m.put("没有解", "Not extracted");
+        m.put("每个压缩包都放在自己的文件夹里。", "Each archive has its own folder.");
+        m.put("有 %d 个没解：", "%d not extracted:");
+        m.put("已停下", "Stopped");
+        m.put("解压好了 %d 个", "Extracted %d");
+        m.put("去看看", "Show me");
     }
 }

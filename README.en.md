@@ -47,6 +47,22 @@ Tap any part; extraction starts from the first one.
 <tr>
 <td valign="top">
 
+### 📚 Extract many at once
+Select several archives and extract them together, each into its own folder.<br>
+One broken archive doesn't stop the rest.
+
+</td>
+<td valign="top">
+
+### 🏃 Keeps going in the background
+Switch apps or lock the screen during a big job.<br>
+See progress, or cancel, from the notification.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
 ### 🗂️ A handy file manager
 Copy, cut, rename, share, compress to zip or 7z.<br>
 Photo and video thumbnails.
@@ -121,7 +137,10 @@ Follow the system or choose yourself.<br>
 | Crash log | Stays on the phone; only the code location of the error, no file names; at most 3 entries, deleted after 30 days, can be turned off |
 | Source code | ✅ Right here |
 
-> You can check the permission list in the APK yourself: Qifeng only asks for file access and "install APKs" (used when you open an APK). There is no network permission.
+> You can check the permission list in the APK yourself — there is **no network permission**. Qifeng only asks for:
+> - **File access**: to open archives and manage files.
+> - **Install APKs**: used when you open an APK.
+> - **Foreground service, notifications, keep awake**: so big jobs keep going when you switch apps or lock the screen, with progress in the notification shade. Only used while working; file names are never shown in notifications.
 
 ## 📥 Install
 
