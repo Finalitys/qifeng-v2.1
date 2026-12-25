@@ -484,5 +484,8 @@ final class En {
         m.put("直接返回", "Just go back");
         m.put("文件名", "File name");
         m.put("这不是压缩包，已打开它所在的文件夹", "Not an archive. Opened the folder it's in");
+        m.put("上次没解完", "Last extraction didn't finish");
+        m.put("启封上次解压到一半被关掉了，这里面的文件不全：\n\n%s\n\n要删掉吗？会先放进「最近删除」，30 天内可以恢复。", "Qifeng was closed halfway through extracting, so the files here are incomplete:\n\n%s\n\nDelete? It goes to “Recently deleted” first and can be restored within 30 days.");
+        m.put("留着", "Keep");
     }
 }

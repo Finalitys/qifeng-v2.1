@@ -180,6 +180,8 @@ public class MainActivity extends Activity {
     private File archFile;
     private String archName;
     private boolean archTemp;
+    private Unfinished unfinished;     // 记着正在解到哪，被强行关掉后好清理
+    private static boolean askedUnfinished;      // 每次启动只问一次
     private boolean archOutside;       // 是别的 App（微信、文件管理……）用「打开方式」送来的
     private Archives.Kind archKind;
     private char[] password;
@@ -332,6 +334,7 @@ public class MainActivity extends Activity {
         if (state != null && state.getString("camera") != null) cameraFile = new File(state.getString("camera"));
         trash = new Trash(new File(outputRoot(), ".最近删除")   /* 文件夹名，不翻译 */);
         listExec.execute(() -> trash.purgeExpired(System.currentTimeMillis()));   // 超过 30 天的彻底删掉
+        unfinished = new Unfinished(new File(getNoBackupFilesDir(), "unfinished"));
         cleanCache();
         showHome();
         if (state != null && state.getBoolean("inSettings")) {
@@ -411,6 +414,35 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    /** 上次解到一半被系统关掉（没电、内存不够……）：半截文件夹看着像解完了，问要不要删。 */
+    private void checkUnfinished() {
+        if (askedUnfinished) return;
+        listExec.execute(() -> {
+            final List<File> left = unfinished.leftovers();
+            if (left.isEmpty()) return;
+            ui.post(() -> {
+                // 正忙着（比如刚从微信打开文件）就先不打扰，下次回到启封再问
+                if (askedUnfinished || !resumed || busy || screen != Screen.HOME || isFinishing()) return;
+                askedUnfinished = true;
+                String top = Environment.getExternalStorageDirectory().getPath() + "/";
+                List<String> names = new ArrayList<>();
+                for (File f : left) names.add("· " + (f.getPath().startsWith(top) ? f.getPath().substring(top.length()) : f.getPath()));
+                new AlertDialog.Builder(this)
+                        .setTitle(L.t("上次没解完"))
+                        .setMessage(L.f("启封上次解压到一半被关掉了，这里面的文件不全：\n\n%s\n\n要删掉吗？会先放进「最近删除」，30 天内可以恢复。",
+                                TextUtils.join("\n", names)))
+                        .setPositiveButton(L.t("删除"), (d, w) -> moveToTrash(left, false, () -> {
+                            if (screen == Screen.HOME) showHome();
+                        }))
+                        .setNegativeButton(L.t("留着"), (d, w) -> {
+                            for (File f : left) unfinished.end(f);
+                        })
+                        .setNeutralButton(L.t("去看看"), (d, w) -> showResult(left.get(0)))
+                        .show();
+            });
+        });
+    }
+
     private void showCrashLogs() {
         final File dir = crashDir();
         String all = CrashLog.readAll(dir);
@@ -466,6 +498,7 @@ public class MainActivity extends Activity {
         super.onResume();
         resumed = true;
         WorkService.clearDone(this);
+        checkUnfinished();
         if (screen == Screen.HOME && !busy && menuLayer == null) showHome();
     }
 
@@ -1107,6 +1140,7 @@ public class MainActivity extends Activity {
                     ui.post(() -> updateWorking(d, total, c, s));
                 }
             };
+            unfinished.begin(out);
             try {
                 if (!out.mkdirs() && !out.isDirectory()) {
                     throw new Archives.FriendlyException(L.t("建不了文件夹：") + out.getName());
@@ -1162,6 +1196,8 @@ public class MainActivity extends Activity {
                         alert(L.t("解压失败"), splitAware(name, t));
                     }
                 });
+            } finally {
+                unfinished.end(out);
             }
         });
     }
@@ -1253,13 +1289,22 @@ public class MainActivity extends Activity {
                     ui.post(() -> updateWorking(d, t, c, s));
                 }
             };
-            Batch.run(jobs, pw, File::getUsableSpace, p, (i, j, t) -> {
-                done[0] = 0;
-                count[0] = 0;
-                total[0] = t;
-                ui.post(() -> {
-                    if (overlay != null) ovTitle.setText(L.f("正在解压第 %d 个，共 %d 个", i + 1, jobs.size()));
-                });
+            Batch.run(jobs, pw, File::getUsableSpace, p, new Batch.Listener() {
+                @Override
+                public void onJob(int i, Batch.Job j, long t) {
+                    done[0] = 0;
+                    count[0] = 0;
+                    total[0] = t;
+                    ui.post(() -> {
+                        if (overlay != null) ovTitle.setText(L.f("正在解压第 %d 个，共 %d 个", i + 1, jobs.size()));
+                    });
+                }
+
+                @Override
+                public void onFolder(File out, boolean working) {
+                    if (working) unfinished.begin(out);
+                    else unfinished.end(out);
+                }
             });
             ui.post(() -> {
                 hideWorking();

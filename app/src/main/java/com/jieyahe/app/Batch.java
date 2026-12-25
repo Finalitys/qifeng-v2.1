@@ -46,6 +46,9 @@ final class Batch {
     interface Listener {
         /** 开始第 index 个（从 0 数）；total 是解压后的大小，-1 表示不知道。 */
         void onJob(int index, Job job, long total);
+
+        /** 开始往 out 里解（true），以及解完或清理完了（false）。 */
+        default void onFolder(File out, boolean working) {}
     }
 
     /** 从选中的文件里挑出压缩包；同一套分卷选了好几卷也只算一个。顺序不变。 */
@@ -105,6 +108,7 @@ final class Batch {
             }
             on.onJob(index, j, total);
             out = MainActivity.uniqueDir(j.root, Archives.baseName(name));
+            on.onFolder(out, true);
             if (!out.mkdirs()) throw new Archives.FriendlyException(L.t("建不了文件夹：") + out.getName());
             final int[] count = {0};
             final long[] since = {0};
@@ -151,6 +155,8 @@ final class Batch {
                 j.error = t;
                 j.state = State.FAILED;
             }
+        } finally {
+            if (out != null) on.onFolder(out, false);
         }
     }
 
