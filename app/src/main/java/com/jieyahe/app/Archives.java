@@ -14,6 +14,7 @@ import org.apache.commons.compress.compressors.xz.XZCompressorInputStream;
 
 import java.io.BufferedInputStream;
 import java.io.Closeable;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -469,11 +470,11 @@ final class Archives {
                 case Unrar.BAD_DATA:
                 case Unrar.BAD_ARCHIVE:
                     if (encrypted || encHeaders) return new NeedPasswordException(pw != null);
-                    return new FriendlyException(L.t("压缩包已经损坏了，解不开。"));
+                    return new FriendlyException(L.t("压缩包没下载完或者已经损坏，解不开。请重新下载再试。"));
                 case Unrar.UNKNOWN:
                 case Unrar.EREAD:
                     if (encrypted || encHeaders) return new NeedPasswordException(pw != null);
-                    return new FriendlyException(L.t("压缩包不完整或已经损坏（可能没下载完），解不开。"));
+                    return new FriendlyException(L.t("压缩包没下载完或者已经损坏，解不开。请重新下载再试。"));
                 case Unrar.UNKNOWN_FORMAT:
                     return new FriendlyException(L.t("这不是能识别的 RAR 压缩包，可能已经损坏。"));
                 case Unrar.EOPEN:
@@ -617,6 +618,30 @@ final class Archives {
             }
         }
 
+        /**
+         * tar 正常结束时有一段全是 0 的结束标记。没下载完的 tar 如果刚好断在两个文件之间，
+         * 读起来也像「读完了」，其实后面的文件没了：靠有没有见到结束标记来分辨。
+         */
+        private static final class TarIn extends TarArchiveInputStream {
+            private boolean sawEnd;
+
+            TarIn(InputStream in) {
+                super(in, "ISO-8859-1");
+            }
+
+            @Override
+            protected boolean isEOFRecord(byte[] record) {
+                boolean end = super.isEOFRecord(record);
+                if (end && record != null) sawEnd = true;
+                return end;
+            }
+        }
+
+        /** 压缩过的（tar.gz 等）断了，解压时自己会报错，不用查。 */
+        private void checkEnd(TarIn tin) throws IOException {
+            if (k == Kind.TAR && !tin.sawEnd) throw new EOFException("tar end marker missing");
+        }
+
         private static boolean skip(TarArchiveEntry e) {
             return e.isSymbolicLink() || e.isLink() || e.isCharacterDevice() || e.isBlockDevice() || e.isFIFO();
         }
@@ -628,12 +653,13 @@ final class Archives {
                 out.add(new Item(singleName, -1, false, false));
                 return out;
             }
-            try (TarArchiveInputStream tin = new TarArchiveInputStream(openDecompressed(), "ISO-8859-1")) {
+            try (TarIn tin = new TarIn(openDecompressed())) {
                 TarArchiveEntry e;
                 while ((e = tin.getNextEntry()) != null) {
                     if (skip(e)) continue;
                     out.add(new Item(tarName(e), e.isDirectory() ? 0 : e.getSize(), e.isDirectory(), false));
                 }
+                checkEnd(tin);
             }
             return out;
         }
@@ -648,7 +674,7 @@ final class Archives {
                 }
                 return;
             }
-            try (TarArchiveInputStream tin = new TarArchiveInputStream(openDecompressed(), "ISO-8859-1")) {
+            try (TarIn tin = new TarIn(openDecompressed())) {
                 TarArchiveEntry e;
                 while ((e = tin.getNextEntry()) != null) {
                     if (p.cancelled()) throw new CancelledException();
@@ -664,6 +690,7 @@ final class Archives {
                     p.onFile(name);
                     writeTo(tin, dst, p);
                 }
+                checkEnd(tin);
             }
         }
     }

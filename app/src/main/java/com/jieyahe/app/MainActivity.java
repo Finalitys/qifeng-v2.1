@@ -840,7 +840,7 @@ public class MainActivity extends Activity {
                 tmp.delete();
                 ui.post(() -> {
                     hideWorking();
-                    alert(L.t("打不开这个文件"), describe(t));
+                    alert(L.t("打不开这个文件"), describeOp(t));      // 还在接收，没开始解压
                 });
             }
         });
@@ -923,7 +923,7 @@ public class MainActivity extends Activity {
                 tmp.delete();
                 ui.post(() -> {
                     hideWorking();
-                    alert(L.t("没法保存"), describe(t));
+                    alert(L.t("没法保存"), describeOp(t));
                 });
             }
         });
@@ -5358,6 +5358,7 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 打开、解压压缩包出错时的说明。 */
     static String describe(Throwable t) {
         if (t instanceof Archives.FriendlyException) return t.getMessage();
         if (t instanceof OutOfMemoryError || Archives.isMemoryLimit(t)) {
@@ -5369,9 +5370,13 @@ public class MainActivity extends Activity {
             if (m != null && (m.contains("EACCES") || m.contains("Permission denied"))) {
                 return L.t("没有权限写入文件夹。");
             }
+            // 往手机里写文件时出的错，不是压缩包坏了：别让人白白重新下载
+            if (c instanceof java.io.FileNotFoundException
+                    || m != null && (m.contains("failed: E") || m.startsWith(L.t("无法创建文件夹：")))) {
+                return describeOp(t);
+            }
         }
-        return L.t("文件可能损坏了，或者格式不支持。\n（") + t.getClass().getSimpleName()
-                + (t.getMessage() != null ? L.t("：") + t.getMessage() : "") + L.t("）");
+        return L.t("压缩包可能没下载完，或者已经损坏，请重新下载再试。\n如果还是不行，可能是启封不支持这种格式。");
     }
 
     /** 压缩、复制、移动出错时的说明。 */

@@ -101,4 +101,52 @@ public class FileSafetyTest {
         assertTrue("刚建好的先别清", moving.isDirectory());
         assertFalse("很久以前的空记录才清", old.exists());
     }
+
+    /** tar 没有结束标记 = 没下载完，后面的文件可能丢了：不能说成功。 */
+    @Test
+    public void tarWithoutEndIsBroken() throws Exception {
+        java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+        try (org.apache.commons.compress.archivers.tar.TarArchiveOutputStream t =
+                     new org.apache.commons.compress.archivers.tar.TarArchiveOutputStream(b)) {
+            org.apache.commons.compress.archivers.tar.TarArchiveEntry e =
+                    new org.apache.commons.compress.archivers.tar.TarArchiveEntry("a.txt");
+            e.setSize(3);
+            t.putArchiveEntry(e);
+            t.write(new byte[]{1, 2, 3});
+            t.closeArchiveEntry();
+        }
+        byte[] whole = b.toByteArray();
+        File ok = TestFiles.write(new File(tmp.getRoot(), "ok.tar"), whole);
+        try (Archives.Engine e = Archives.open(ok, "ok.tar", Archives.Kind.TAR, null)) {
+            assertEquals(1, e.list().size());
+        }
+        for (int n : new int[]{0, 10, 1024, 1024 + 511}) {      // 1024 = a.txt 的信息 512 + 内容占 512
+            File cut = TestFiles.write(new File(tmp.getRoot(), n + ".tar"), java.util.Arrays.copyOf(whole, n));
+            try (Archives.Engine e = Archives.open(cut, cut.getName(), Archives.Kind.TAR, null)) {
+                e.list();
+                fail("只有前 " + n + " 字节，应该报错");
+            } catch (IOException expected) {
+            }
+            try (Archives.Engine e = Archives.open(cut, cut.getName(), Archives.Kind.TAR, null)) {
+                e.extract(tmp.newFolder("cut" + n), TestFiles.GO);
+                fail("只有前 " + n + " 字节，应该报错");
+            } catch (IOException expected) {
+            }
+        }
+    }
+
+    /** 压缩包坏了才叫人重新下载；手机写不进去时这么说，会害人白下一遍。 */
+    @Test
+    public void onlyBrokenArchivesSayDownloadAgain() {
+        assertTrue(MainActivity.describe(new java.io.EOFException()).contains("重新下载"));
+        assertTrue(MainActivity.describe(new IOException("Truncated TAR archive")).contains("重新下载"));
+        for (Exception e : new Exception[]{
+                new java.io.FileNotFoundException("/x/a.txt: open failed: EINVAL (Invalid argument)"),
+                new IOException("write failed: EIO (I/O error)"),
+                new IOException("write failed: ENOSPC (No space left on device)"),
+                new IOException("open failed: EACCES (Permission denied)"),
+                new IOException("无法创建文件夹：x")}) {
+            assertFalse(e.getMessage(), MainActivity.describe(e).contains("重新下载"));
+        }
+    }
 }

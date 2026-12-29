@@ -311,7 +311,7 @@ final class En {
         m.put("手机内存不够，解不开这个压缩包（它可能用了特别大的压缩字典）。", "Not enough memory to open this archive (it may use a very large dictionary).");
         m.put("手机存储空间不够了，清理一些再试。", "Storage is full. Free up some space and try again.");
         m.put("没有权限写入文件夹。", "No permission to write to the folder.");
-        m.put("文件可能损坏了，或者格式不支持。\n（", "The file may be damaged or unsupported.\n(");
+        m.put("压缩包可能没下载完，或者已经损坏，请重新下载再试。\n如果还是不行，可能是启封不支持这种格式。", "The archive may be incomplete or damaged. Please download it again.\nIf that doesn't help, Qifeng may not support this format.");
         m.put("没有权限操作这个文件夹。\n如果还没开启「所有文件访问权限」，先去开启再试。", "No permission for this folder.\nIf \"All files access\" is off, turn it on and try again.");
         m.put("出错了：", "Error: ");
         m.put("密码不对", "Wrong password");
@@ -319,8 +319,7 @@ final class En {
         m.put("解压文件", "Extracted");
         m.put("分卷不全，缺少后面的分卷。\n请把所有分卷（比如 part1、part2……）下载完整、放在同一个文件夹，再在启封的「文件管理」里点第一卷。",
                 "Some parts of this multi-part archive are missing.\nDownload all parts (part1, part2, …) into the same folder, then tap the first part in Qifeng's Files.");
-        m.put("压缩包已经损坏了，解不开。", "The archive is damaged and can't be extracted.");
-        m.put("压缩包不完整或已经损坏（可能没下载完），解不开。", "The archive is incomplete or damaged (maybe not fully downloaded).");
+        m.put("压缩包没下载完或者已经损坏，解不开。请重新下载再试。", "The archive is incomplete or damaged and can't be extracted. Please download it again.");
         m.put("这不是能识别的 RAR 压缩包，可能已经损坏。", "This isn't a valid RAR archive. It may be damaged.");
         m.put("打不开这个文件。", "Can't open this file.");
         m.put("手机内存不够，解不开这个压缩包（它用了特别大的压缩字典）。", "Not enough memory to open this archive (it uses a very large dictionary).");
