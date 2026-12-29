@@ -1,5 +1,9 @@
 # 每次推送代码或有人提 Pull Request，自动在 GitHub 的服务器上跑一遍测试。
-# 只读权限，不用任何密钥；只用 GitHub 官方的 actions。
+#
+# 安全：
+# - 只读权限，不用任何密钥；别人提的 Pull Request 也拿不到任何东西。
+# - 只用 GitHub 官方的 actions，并锁定到具体的提交号（版本号可以被改指向别的内容，提交号不行）。
+# - Gradle 和 pytest 都锁定了官方哈希，下载的文件对不上就停止。
 name: test
 
 on:
@@ -14,13 +18,22 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      LC_ALL: C.UTF-8      # 让 Java 认得中文文件名
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09      # v5.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961    # v5.7.0
         with:
           distribution: temurin
           java-version: 21
-      - name: Run tests
+      - name: Java tests (JUnit)
         run: bash ./gradlew testOssDebugUnitTest --no-daemon --stacktrace
+      # 上一步失败了也照样跑，这样一次就能看到所有问题
+      - name: Black-box tests (pytest)
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --disable-pip-version-check --require-hashes --only-binary :all: -r blackbox/requirements.txt
+          "$RUNNER_TEMP/venv/bin/python" -m pytest -v
