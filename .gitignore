@@ -17,3 +17,6 @@ app/.cxx/
 *.apk
 .DS_Store
 Thumbs.db
+
+# pytest 的缓存
+__pycache__/

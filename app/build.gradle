@@ -84,3 +84,12 @@ dependencies {
     // 只用来跑测试，不会打进安装包
     testImplementation 'junit:junit:4.13.2'
 }
+
+// 给 blackbox/ 里的 pytest 用：编译好代码，再把运行要用到的路径写进 app/build/test-classpath.txt
+tasks.register('testClasspath') {
+    def cp = files({ tasks.named('testOssDebugUnitTest').get().classpath })
+    def out = layout.buildDirectory.file('test-classpath.txt')
+    inputs.files(cp)
+    outputs.file(out)
+    doLast { out.get().asFile.setText(cp.files.join('\n'), 'UTF-8') }
+}
