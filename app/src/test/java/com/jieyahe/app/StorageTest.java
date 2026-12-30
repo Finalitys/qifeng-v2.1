@@ -70,4 +70,36 @@ public class StorageTest {
     public void cancelReturnsNull() {
         assertNull(Storage.duplicates(root, 16 * 1024, () -> true, (p, x, y) -> {}));
     }
+
+    /** 扫描之后又改过的，不能再当重复的清理掉。 */
+    @Test
+    public void changedAfterScanIsNotADuplicateAnyMore() throws Exception {
+        List<List<Storage.F>> d = Storage.duplicates(root, 16 * 1024, () -> false, (p, x, y) -> {});
+        assertEquals(3, Storage.current(d).size());
+        assertEquals(3, Storage.extras(d).size());
+
+        Storage.F edited = d.get(0).get(1), gone = d.get(1).get(1);
+        byte[] b = BIG.clone();
+        b[5] ^= 1;                                     // 大小没变，只改了内容
+        TestFiles.write(edited.f, b);
+        assertTrue(edited.f.setLastModified(edited.time + 5000));
+        assertTrue(gone.f.delete());
+
+        List<List<Storage.F>> now = Storage.current(d);
+        assertEquals("改过的、删掉的两组都不算了", 1, now.size());
+        assertFalse(Storage.extras(now).contains(edited.f));
+        assertFalse(Storage.extras(now).contains(d.get(0).get(0).f));
+    }
+
+    /** 三份里保留的那份改过了：要换一份保留，不能把剩下的两份都清掉。 */
+    @Test
+    public void alwaysKeepsOneThatIsStillTheSame() throws Exception {
+        TestFiles.write(new File(root, "Music/a3.jpg"), BIG);
+        List<List<Storage.F>> d = Storage.duplicates(root, 16 * 1024, () -> false, (p, x, y) -> {});
+        List<Storage.F> three = d.get(0);
+        assertEquals(3, three.size());
+        TestFiles.write(three.get(0).f, new byte[]{1});
+        List<List<Storage.F>> now = Storage.current(java.util.Collections.singletonList(three));
+        assertEquals(java.util.Collections.singletonList(three.get(2).f), Storage.extras(now));
+    }
 }

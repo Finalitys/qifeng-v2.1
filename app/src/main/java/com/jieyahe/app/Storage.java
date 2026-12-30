@@ -175,6 +175,33 @@ final class Storage {
         return out;
     }
 
+    /** 扫描之后又改过、删掉或挪走的不再算：内容可能已经不一样了，不能当重复的清理。 */
+    static List<List<F>> current(List<List<F>> groups) {
+        List<List<F>> out = new ArrayList<>();
+        for (List<F> g : groups) {
+            List<F> k = new ArrayList<>();
+            for (F x : g) if (unchanged(x)) k.add(x);
+            if (k.size() > 1) out.add(k);
+        }
+        return out;
+    }
+
+    private static boolean unchanged(F x) {
+        try {
+            BasicFileAttributes a = Files.readAttributes(x.f.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            return a.isRegularFile() && a.size() == x.size && a.lastModifiedTime().toMillis() == x.time;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** 每组留第一份（最早的），其余的。 */
+    static List<File> extras(List<List<F>> groups) {
+        List<File> out = new ArrayList<>();
+        for (List<F> g : groups) for (F x : g.subList(1, g.size())) out.add(x.f);
+        return out;
+    }
+
     /** 一组里多出来的空间（只留一份时能省下的）。 */
     static long wasted(List<F> g) {
         return g.isEmpty() ? 0 : g.get(0).size * (g.size() - 1);

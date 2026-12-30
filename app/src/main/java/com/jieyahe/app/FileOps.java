@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -96,6 +97,16 @@ final class FileOps {
         }
     }
 
+    /** 从 base 到 dir 一层一层的文件夹，两头都算；dir 不在 base 里面就只有 dir 自己。 */
+    static List<File> crumbs(File dir, File base) {
+        List<File> out = new ArrayList<>();
+        for (File d = dir; d != null; d = d.getParentFile()) {
+            out.add(0, d);
+            if (d.equals(base)) return out;
+        }
+        return Collections.singletonList(dir);
+    }
+
     /** 把 src 复制到 dstDir 里，返回新文件。 */
     static File copy(File src, File dstDir, Archives.Progress p) throws IOException {
         if (isInside(dstDir, src)) throw new IOException(L.t("不能复制到自己里面"));
@@ -168,7 +179,8 @@ final class FileOps {
 
     private static void add(ZipOutputStream zos, File f, String name, char[] pw, Archives.Progress p, int depth) throws IOException {
         if (p.cancelled()) throw new Archives.CancelledException();
-        if (depth > 64 || isLink(f)) return;
+        if (isLink(f)) return;
+        if (depth > 64) throw new IOException(L.t("文件夹套得太深了，没法压缩"));      // 漏了不说，用户会以为都压进去了
         ZipParameters zp = new ZipParameters();
         zp.setCompressionMethod(CompressionMethod.DEFLATE);
         zp.setCompressionLevel(CompressionLevel.NORMAL);
@@ -220,7 +232,8 @@ final class FileOps {
 
     private static void add7(SevenZOutputFile o, File f, String name, Archives.Progress p, int depth) throws IOException {
         if (p.cancelled()) throw new Archives.CancelledException();
-        if (depth > 64 || isLink(f)) return;
+        if (isLink(f)) return;
+        if (depth > 64) throw new IOException(L.t("文件夹套得太深了，没法压缩"));
         SevenZArchiveEntry e = o.createArchiveEntry(f, name);
         if (f.isDirectory()) {
             o.putArchiveEntry(e);

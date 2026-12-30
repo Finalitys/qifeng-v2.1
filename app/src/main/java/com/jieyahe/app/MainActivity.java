@@ -1,5 +1,6 @@
 package com.jieyahe.app;
 
+import android.annotation.SuppressLint;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -13,13 +14,16 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.ImageDecoder;
 import android.graphics.Insets;
+import android.graphics.Matrix;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.media.ExifInterface;
 import android.media.MediaScannerConnection;
 import android.media.ThumbnailUtils;
 import android.util.LruCache;
@@ -41,6 +45,7 @@ import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -89,7 +94,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 public class MainActivity extends Activity {
@@ -146,10 +153,16 @@ public class MainActivity extends Activity {
 
     enum Screen {HOME, ARCHIVE, TRASH, SOCIAL, SETTINGS, BIG, DUP}
 
-    private final ExecutorService exec = Executors.newSingleThreadExecutor();
-    private final ExecutorService listExec = Executors.newSingleThreadExecutor();   // 读文件夹，不卡界面
-    private final ExecutorService scanExec = Executors.newSingleThreadExecutor();   // 大文件、重复文件：可能要扫很久，单独一个
-    private final ExecutorService thumbExec = Executors.newFixedThreadPool(2);      // 做缩略图
+    private final ExecutorService exec = workers(1);
+    private final ExecutorService listExec = workers(1);    // 读文件夹，不卡界面
+    private final ExecutorService scanExec = workers(1);    // 大文件、重复文件：可能要扫很久，单独一个
+    private final ExecutorService thumbExec = workers(2);   // 做缩略图
+
+    /** 后台干活的线程。启封被划掉后线程已经停了，这时再派活就当没说；默认的做法是抛异常，会闪退。 */
+    static ExecutorService workers(int n) {
+        return new ThreadPoolExecutor(n, n, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), new ThreadPoolExecutor.DiscardPolicy());
+    }
+
     static final Archives.Progress NOOP = new Archives.Progress() {
         @Override
         public boolean cancelled() {
@@ -190,6 +203,10 @@ public class MainActivity extends Activity {
 
     // 文件管理
     private File fmRoot, fmDir;
+    private File fmMark;            // 从别的列表跳过来找的那个文件：滑到它那里，底色标出来
+    private boolean fmReveal;       // 还没滑过去
+    private Screen fmReturn;        // 从哪个列表跳过来的，返回时回到那里
+    private File fmReturnDir;
     private String fmRootName;
     private int sortMode;
     private boolean searching, selecting;
@@ -253,6 +270,7 @@ public class MainActivity extends Activity {
     private volatile int bigGen;
     private List<List<Storage.F>> dupData;
     private boolean dupFresh;
+    private ListView dupLv;         // 重复文件的列表，回来时停在原来的位置
     private volatile int dupGen;
     private String dupStatus = "";
     private TextView waitText;
@@ -570,6 +588,8 @@ public class MainActivity extends Activity {
                 query = "";
                 hideKeyboard();
                 refreshFiles();
+            } else if (fmReturn != null && (fmDir.equals(fmReturnDir) || !FileOps.isInside(fmDir, fmReturnDir))) {
+                backToList();
             } else if (!fmDir.equals(fmRoot) && fmDir.getParentFile() != null) {
                 fmDir = fmDir.getParentFile();
                 refreshFiles();
@@ -829,6 +849,10 @@ public class MainActivity extends Activity {
                 boolean isArchive = Archives.detect(tmp, name) != Archives.Kind.UNKNOWN;
                 ui.post(() -> {
                     hideWorking();
+                    if (isDestroyed()) {      // 启封已经被划掉了，再弹窗会闪退
+                        tmp.delete();
+                        return;
+                    }
                     if (isArchive) {
                         loadArchive(tmp, name, true);
                         archOutside = outside;
@@ -1440,6 +1464,7 @@ public class MainActivity extends Activity {
 
     private void saveScroll() {
         if (fmList != null && fmListDir != null && fmList.getChildCount() > 0) {
+            fmReveal = false;      // 已经显示过了，之后就记用户自己滑到的位置
             fmScroll.put(fmListDir.getAbsolutePath(), new int[]{fmList.getFirstVisiblePosition(), fmList.getChildAt(0).getTop()});
         }
     }
@@ -1484,6 +1509,17 @@ public class MainActivity extends Activity {
 
     /** 在文件管理页打开某个位置的某个文件夹，并滑过去。 */
     private void openInFiles(File rootDir, File dir, String rootName) {
+        openInFiles(rootDir, dir, rootName, null, null);
+    }
+
+    private void openInFiles(File rootDir, File dir, String rootName, File mark, Screen from) {
+        saveScroll();
+        fmList = null;
+        fmListDir = null;
+        fmMark = mark;
+        fmReveal = mark != null;
+        fmReturn = from;
+        fmReturnDir = dir;
         fmRoot = rootDir;
         fmDir = dir;
         fmRootName = rootName;
@@ -1493,6 +1529,97 @@ public class MainActivity extends Activity {
         query = "";
         showHome();
         pager.goTo(0, true);
+    }
+
+    /** 打开文件所在的文件夹，滑到这个文件并标出来；返回时回到现在这个列表。 */
+    private void showInFolder(File f) {
+        File dir = f.getParentFile();
+        if (dir == null || !f.exists()) {
+            toast(L.t("这个文件已经不在了"));
+            return;
+        }
+        File ext = Environment.getExternalStorageDirectory();
+        boolean inside = FileOps.isInside(dir, ext);
+        openInFiles(inside ? ext : dir, dir, inside ? L.t("内部存储") : dir.getName(), f, screen);
+    }
+
+    /** 回到跳过来之前的那个列表，还停在原来的位置。 */
+    private void backToList() {
+        Screen to = fmReturn;
+        fmReturn = null;
+        fmMark = null;
+        fmReveal = false;
+        searching = false;
+        query = "";
+        hideKeyboard();
+        if (to == Screen.DUP) {
+            showDup();
+            return;
+        }
+        keepScroll = scrollOf(pickLv);
+        if (to == Screen.BIG) showBig();
+        else showSocial();
+    }
+
+    /** 在文件管理页里跳到某个文件夹（点路径、点左上角箭头）。 */
+    private void goFolder(File dir) {
+        if (!FileOps.isInside(dir, fmRoot)) {
+            if (!hasAllFiles()) {
+                askAllFiles();
+                return;
+            }
+            File ext = Environment.getExternalStorageDirectory();
+            boolean inside = FileOps.isInside(dir, ext);
+            fmRoot = inside ? ext : dir;
+            fmRootName = inside ? L.t("内部存储") : dir.getName();
+        }
+        fmDir = dir;
+        searching = false;
+        query = "";
+        hideKeyboard();
+        refreshFiles();
+    }
+
+    /** 上一级文件夹；已经到「内部存储」就没有了，返回 null。 */
+    private File upFrom(File dir) {
+        File up = dir.getParentFile(), ext = Environment.getExternalStorageDirectory();
+        if (up == null || dir.equals(ext)) return null;
+        return FileOps.isInside(up, ext) || !dir.equals(fmRoot) ? up : null;
+    }
+
+    /** 一段一段的路径，点哪段就去哪个文件夹。太长可以横着滑，先显示最后面。 */
+    private View pathBar(boolean canJump) {
+        File ext = Environment.getExternalStorageDirectory();
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        for (File d : FileOps.crumbs(fmDir, FileOps.isInside(fmDir, ext) ? ext : fmRoot)) {
+            boolean here = d.equals(fmDir);
+            if (row.getChildCount() > 0) row.addView(text("›", 13, MUTED));
+            TextView t = text(d.equals(ext) ? L.t("内部存储") : d.getName(), 13, here || !canJump ? MUTED : ACCENT);
+            t.setSingleLine(true);
+            t.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            t.setMaxWidth(px(108));      // 名字很长也不把前面几段挤出屏幕，全名看上面的大标题
+            t.setPadding(px(6), px(9), px(6), px(9));
+            if (!here && canJump) {
+                t.setBackground(ripple(round(Color.TRANSPARENT, 8, 0), fg(0x22)));
+                t.setClickable(true);
+                t.setOnClickListener(v -> goFolder(d));
+            }
+            row.addView(t);
+        }
+        android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this) {
+            @Override
+            public boolean dispatchTouchEvent(MotionEvent e) {      // 横着滑路径时，不要翻到首页去
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN && (canScrollHorizontally(1) || canScrollHorizontally(-1))) {
+                    getParent().requestDisallowInterceptTouchEvent(true);
+                }
+                return super.dispatchTouchEvent(e);
+            }
+        };
+        hs.setHorizontalScrollBarEnabled(false);
+        hs.addView(row);
+        hs.post(() -> hs.scrollTo(row.getWidth(), 0));
+        return hs;
     }
 
     // ================= 页面：首页 =================
@@ -1862,22 +1989,12 @@ public class MainActivity extends Activity {
             nav.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
             nav.addView(navText(L.t("完成"), true, v -> exitSelecting()));
         } else {
-            if (atRoot) {
+            File parent = upFrom(fmDir);
+            if (parent == null) {
                 nav.addView(text(L.t("压缩管理"), 15, MUTED));
             } else {
-                File parent = fmDir.getParentFile();
-                String pn = parent == null || parent.equals(fmRoot) ? fmRootName : parent.getName();
-                LinearLayout back = new LinearLayout(this);
-                back.setGravity(Gravity.CENTER_VERTICAL);
-                back.setPadding(0, px(6), px(10), px(6));
-                back.addView(icon(R.drawable.ic_chevron_left, ACCENT, 22));
-                TextView bt = text(pn, 16, ACCENT);
-                bt.setSingleLine(true);
-                bt.setEllipsize(TextUtils.TruncateAt.END);
-                bt.setMaxWidth(px(170));
-                back.addView(bt);
-                back.setClickable(true);
-                back.setOnClickListener(v -> handleBack());
+                View back = glassBack(() -> goFolder(parent));      // 上一级叫什么，下面的路径里有
+                back.setContentDescription(L.t("上一级"));
                 nav.addView(back);
             }
             nav.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
@@ -1898,10 +2015,20 @@ public class MainActivity extends Activity {
         fmTitle.setSingleLine(true);
         fmTitle.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         col.addView(fmTitle);
-        TextView path = text(displayPath(fmDir), 12.5f, MUTED);
-        path.setSingleLine(true);
-        path.setEllipsize(TextUtils.TruncateAt.START);
-        col.addView(path, margins(-1, -2, 0, 2, 0, 0));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, -2);
+        plp.leftMargin = -px(6);      // 每段文字自己带了边距，往左挪回来和标题对齐
+        col.addView(pathBar(!selecting), plp);
+        if (fmReturn != null && !selecting) {
+            LinearLayout ret = new LinearLayout(this);
+            ret.setGravity(Gravity.CENTER);
+            ret.setPadding(px(8), 0, px(14), 0);
+            ret.setBackground(ripple(glass(18), fg(0x22)));
+            ret.addView(icon(R.drawable.ic_chevron_left, ACCENT, 20));
+            ret.addView(text(L.t("回到刚才的列表"), 13.5f, ACCENT));
+            ret.setClickable(true);
+            ret.setOnClickListener(v -> backToList());
+            col.addView(ret, margins(-2, px(36), 0, 4, 0, 0));
+        }
 
         if (searching) col.addView(searchField(), margins(-1, px(40), 0, 12, 0, 0));
 
@@ -1923,7 +2050,7 @@ public class MainActivity extends Activity {
             fmSegments.addView(s, new LinearLayout.LayoutParams(0, -1, 1));
         }
         updateSegments();
-        col.addView(fmSegments, margins(-1, px(34), 0, 12, 0, 10));
+        col.addView(fmSegments, margins(-1, px(34), 0, fmReturn != null || searching ? 12 : 4, 0, 10));
 
         if (!hasAllFiles() && !fmRoot.equals(out)) {
             TextView warn = text(L.t("还没开启「所有文件访问权限」，这里可能看不全。点这里去开启 ›"), 12.5f, ACCENT);
@@ -1982,7 +2109,7 @@ public class MainActivity extends Activity {
         } else {
             fmAdapter = new FileAdapter();
             applyFilterSort();
-            fmList = new ListView(this);
+            fmList = new FastList(this, px(FAST_BAR));
             fmList.setAdapter(fmAdapter);
             fmList.setDivider(null);
             fmList.setSelector(new ColorDrawable(Color.TRANSPARENT));
@@ -2000,10 +2127,26 @@ public class MainActivity extends Activity {
                 }
                 return true;
             });
+            fmList.setClipToPadding(false);
+            final ListView lv = fmList;
+            lv.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> lv.post(() -> keepClearOfFab(lv, box)));
             box.addView(fmList, new FrameLayout.LayoutParams(-1, -2));
-            if (sc != null) fmList.setSelectionFromTop(sc[0], sc[1]);
+            int mark = -1;
+            if (fmReveal) for (int i = 0; i < fmShown.size(); i++) if (fmShown.get(i).f.equals(fmMark)) mark = i;
+            if (mark >= 0) fmList.setSelectionFromTop(mark, px(80));
+            else if (sc != null) fmList.setSelectionFromTop(sc[0], sc[1]);
         }
         updateSelectionUi();
+    }
+
+    /** 文件多到会被右下角的 ＋ 挡住时，底下留一截空，最后一个文件才能滑上来点到。 */
+    private void keepClearOfFab(ListView lv, View box) {
+        int n = lv.getChildCount();
+        if (n == 0) return;
+        boolean covered = !selecting && (n < lv.getCount()
+                || lv.getChildAt(n - 1).getBottom() - lv.getChildAt(0).getTop() > box.getHeight() - px(70));
+        int pad = covered ? px(76) : 0;
+        if (lv.getPaddingBottom() != pad) lv.setPadding(0, 0, 0, pad);
     }
 
     private FrameLayout.LayoutParams bottomLp(int w, int h, int side, int bottom) {
@@ -2185,7 +2328,60 @@ public class MainActivity extends Activity {
                 h.check.setText(on ? "✓" : "");
             }
             h.line.setVisibility(i == fmShown.size() - 1 ? View.INVISIBLE : View.VISIBLE);
+            boolean mark = e.f.equals(fmMark);
+            if (mark != h.marked) {
+                h.marked = mark;
+                v.setBackground(ripple(new ColorDrawable(mark ? 0x33D97757 : Color.TRANSPARENT), fg(0x14)));
+            }
+            // 有快速滑条时，把三个点往左让，不和滑条抢位置
+            v.setPadding(0, 0, ((ListView) parent).isFastScrollEnabled() ? px(FAST_BAR) : 0, 0);
             return v;
+        }
+    }
+
+    private static final int FAST_BAR = 24;      // 快速滑条占的宽度（dp）
+
+    /**
+     * 右边带快速滑条的列表。系统把右边 48dp 从上到下都算成滑条（没显示出来时也算），
+     * 三个点正好在里面，手指稍微一动就变成拖滑条。这里让滑条只管最右边的一窄条。
+     */
+    private static final class FastList extends ListView {
+        private final int bar;
+        private boolean besideBar;      // 这次按下的地方在滑条旁边，不是滑条上
+
+        FastList(Context c, int bar) {
+            super(c);
+            this.bar = bar;
+        }
+
+        @Override
+        public boolean dispatchTouchEvent(MotionEvent e) {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                float fromRight = getWidth() - e.getX();
+                besideBar = fromRight > bar && fromRight < bar * 4;
+            }
+            return super.dispatchTouchEvent(e);
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent e) {
+            return away(e, super::onInterceptTouchEvent);
+        }
+
+        @SuppressLint("ClickableViewAccessibility")      // 点击照样由 ListView 处理
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            return away(e, super::onTouchEvent);
+        }
+
+        /** 在滑条旁边按下的，告诉系统时往左挪一点，滑条就不会抢；上下滚动和点击不受影响。 */
+        private boolean away(MotionEvent e, java.util.function.Predicate<MotionEvent> next) {
+            if (!besideBar) return next.test(e);
+            MotionEvent m = MotionEvent.obtain(e);
+            m.offsetLocation(-bar * 4, 0);
+            boolean r = next.test(m);
+            m.recycle();
+            return r;
         }
     }
 
@@ -2195,6 +2391,7 @@ public class MainActivity extends Activity {
         View line;
         Entry entry;
         String thumbKey;
+        boolean marked;
     }
 
     static boolean isImageExt(String e) {
@@ -3422,10 +3619,7 @@ public class MainActivity extends Activity {
         List<File> one = Collections.singletonList(x.f);
         List<Item> m = new ArrayList<>();
         if (x.cat == Social.Cat.ARCHIVE) m.add(new Item(L.t("解压"), R.drawable.ic_unzip, () -> socialOpen(x)));
-        m.add(new Item(L.t("打开所在文件夹"), R.drawable.ic_folder, () -> {
-            File dir = x.f.getParentFile();
-            if (dir != null) openInFiles(dir, dir, dir.getName());
-        }));
+        m.add(new Item(L.t("打开所在文件夹"), R.drawable.ic_folder, () -> showInFolder(x.f)));
         m.add(new Item(L.t("分享"), R.drawable.ic_share, () -> share(one)));
         m.add(new Item(L.t("属性"), R.drawable.ic_info, () -> showProps(x.f)));
         Item del = new Item(L.t("删除"), R.drawable.ic_trash, () -> confirmDelete(one, this::rescanSocial));
@@ -3673,10 +3867,7 @@ public class MainActivity extends Activity {
         List<File> one = Collections.singletonList(f);
         List<Item> m = new ArrayList<>();
         if (Archives.isArchiveName(f.getName())) m.add(new Item(L.t("解压"), R.drawable.ic_unzip, () -> openFile(f)));
-        m.add(new Item(L.t("打开所在文件夹"), R.drawable.ic_folder, () -> {
-            File dir = f.getParentFile();
-            if (dir != null) openInFiles(dir, dir, dir.getName());
-        }));
+        m.add(new Item(L.t("打开所在文件夹"), R.drawable.ic_folder, () -> showInFolder(f)));
         m.add(new Item(L.t("分享"), R.drawable.ic_share, () -> share(one)));
         m.add(new Item(L.t("属性"), R.drawable.ic_info, () -> showProps(f)));
         Item del = new Item(L.t("删除"), R.drawable.ic_trash, () -> confirmDelete(one, afterDelete));
@@ -3783,10 +3974,13 @@ public class MainActivity extends Activity {
         picking = false;
         picked.clear();
         if (dupData == null) dupFresh = false;
+        dupLv = null;
         showDup();
     }
 
     private void showDup() {
+        int[] at = scrollOf(dupLv);
+        dupLv = null;
         screen = Screen.DUP;
         closeMenuNow();
         LinearLayout col = vertical();
@@ -3841,13 +4035,7 @@ public class MainActivity extends Activity {
             dupFresh = false;
             showDup();
         }));
-        // 删掉或挪走的不再算
-        List<List<Storage.F>> groups = new ArrayList<>();
-        for (List<Storage.F> g : data) {
-            List<Storage.F> k = new ArrayList<>();
-            for (Storage.F x : g) if (x.f.exists()) k.add(x);
-            if (k.size() > 1) groups.add(k);
-        }
+        List<List<Storage.F>> groups = Storage.current(data);
         if (groups.isEmpty()) {
             in.addView(emptyNote(R.drawable.ic_copy, L.t("没有发现重复文件"), L.t("只比较 16 KB 以上的文件，不含隐藏文件夹")),
                     new LinearLayout.LayoutParams(-1, 0, 1));
@@ -3934,6 +4122,8 @@ public class MainActivity extends Activity {
             Object o = rows.get(pos);
             if (o instanceof Storage.F) openFile(((Storage.F) o).f);
         });
+        if (at != null) lv.setSelectionFromTop(at[0], at[1]);
+        dupLv = lv;
         FrameLayout box = new FrameLayout(this);
         box.addView(lv, new FrameLayout.LayoutParams(-1, -2));
         in.addView(box, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -3944,20 +4134,17 @@ public class MainActivity extends Activity {
         setScreen(col);
     }
 
-    private void dupCleanDialog(List<List<Storage.F>> groups) {
-        List<File> del = new ArrayList<>();
-        long bytes = 0;
-        for (List<Storage.F> g : groups) {
-            for (int i = 1; i < g.size(); i++) {
-                del.add(g.get(i).f);
-                bytes += g.get(i).size;
-            }
+    private void dupCleanDialog(List<List<Storage.F>> shown) {
+        List<List<Storage.F>> groups = Storage.current(shown);      // 列表显示出来之后也可能又改过
+        List<File> del = Storage.extras(groups);
+        if (del.isEmpty()) {
+            showDup();
+            return;
         }
-        if (del.isEmpty()) return;
         new AlertDialog.Builder(this)
                 .setTitle(L.t("一键清理重复文件"))
-                .setMessage(L.f("每组保留最早的一份，其余 %d 个文件（%s）放进「最近删除」，30 天内可以恢复。", del.size(), fmtSize(bytes)))
-                .setPositiveButton(L.t("清理"), (d, w) -> moveToTrash(del, false, this::showDup))
+                .setMessage(L.f("每组保留最早的一份，其余 %d 个文件（%s）放进「最近删除」，30 天内可以恢复。", del.size(), fmtSize(Storage.wastedAll(groups))))
+                .setPositiveButton(L.t("清理"), (d, w) -> moveToTrash(Storage.extras(Storage.current(groups)), false, this::showDup))
                 .setNegativeButton(L.t("取消"), null)
                 .show();
     }
@@ -4652,15 +4839,49 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void showImage(File f, String title) {
-        android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+    static final int IMAGE_PREVIEW = 2048;
+
+    static int sampleFor(int w, int h) {
+        int s = 1;
+        while (w / s > IMAGE_PREVIEW || h / s > IMAGE_PREVIEW) s *= 2;
+        return s;
+    }
+
+    /** 读图片来预览。手机竖着拍的照片常常是横着存、另外记一笔「要转 90 度」，要照着转过来。打不开返回 null。 */
+    private static Bitmap readImage(File f) {
+        if (Build.VERSION.SDK_INT >= 28) {      // 这个会自己转好
+            try {
+                return ImageDecoder.decodeBitmap(ImageDecoder.createSource(f), (d, info, src) -> {
+                    d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                    d.setTargetSampleSize(sampleFor(info.getSize().getWidth(), info.getSize().getHeight()));
+                    d.setOnPartialImageListener(e -> true);      // 图片缺了一截，也显示有的部分
+                });
+            } catch (IOException | RuntimeException e) {
+                return null;
+            }
+        }
+        BitmapFactory.Options o = new BitmapFactory.Options();
         o.inJustDecodeBounds = true;
-        android.graphics.BitmapFactory.decodeFile(f.getPath(), o);
-        int max = 2048, sample = 1;
-        while (o.outWidth / sample > max || o.outHeight / sample > max) sample *= 2;
-        android.graphics.BitmapFactory.Options o2 = new android.graphics.BitmapFactory.Options();
-        o2.inSampleSize = sample;
-        Bitmap b = android.graphics.BitmapFactory.decodeFile(f.getPath(), o2);
+        BitmapFactory.decodeFile(f.getPath(), o);
+        o.inSampleSize = sampleFor(o.outWidth, o.outHeight);
+        o.inJustDecodeBounds = false;
+        Bitmap b = BitmapFactory.decodeFile(f.getPath(), o);
+        int turn = 0;
+        try {
+            int how = new ExifInterface(f.getPath()).getAttributeInt(ExifInterface.TAG_ORIENTATION, 0);
+            if (how == ExifInterface.ORIENTATION_ROTATE_90) turn = 90;
+            else if (how == ExifInterface.ORIENTATION_ROTATE_180) turn = 180;
+            else if (how == ExifInterface.ORIENTATION_ROTATE_270) turn = 270;
+        } catch (IOException | RuntimeException ignored) {      // 没记方向：照原样显示
+        }
+        if (b == null || turn == 0) return b;
+        Matrix m = new Matrix();
+        m.postRotate(turn);
+        return Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
+    }
+
+    private void showImage(File f, String title) {
+        Bitmap b = readImage(f);
         if (b == null) {
             toast(L.t("打不开这个文件"));
             return;
@@ -5027,19 +5248,21 @@ public class MainActivity extends Activity {
         content.addView(v, new FrameLayout.LayoutParams(-1, -1));
     }
 
+    /** 左上角的返回：一颗圆的玻璃按钮。 */
+    private View glassBack(Runnable click) {
+        ImageView b = icon(R.drawable.ic_chevron_left, INK, 40);
+        b.setPadding(px(9), px(9), px(10), px(9));      // 箭头往左偏一点点，看着才在正中间
+        b.setBackground(ripple(glass(20), fg(0x22)));
+        b.setClickable(true);
+        b.setOnClickListener(v -> click.run());
+        return b;
+    }
+
     private View topBar(String title, String sub) {
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(px(6), px(8), px(16), px(8));
-        ImageView back = icon(R.drawable.ic_chevron_left, INK, 26);
-        back.setScaleType(ImageView.ScaleType.CENTER);
-        GradientDrawable oval = new GradientDrawable();
-        oval.setShape(GradientDrawable.OVAL);
-        oval.setColor(Color.TRANSPARENT);
-        back.setBackground(ripple(oval, fg(0x22)));
-        back.setClickable(true);
-        back.setOnClickListener(v -> handleBack());
-        bar.addView(back, new LinearLayout.LayoutParams(px(48), px(48)));
+        bar.addView(glassBack(this::handleBack), margins(px(40), px(40), 10, 4, 0, 4));
         LinearLayout col = vertical();
         TextView t = serif(title == null ? "" : title, 20, INK);
         t.setSingleLine(true);
@@ -5052,7 +5275,7 @@ public class MainActivity extends Activity {
             col.addView(s);
         }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
-        lp.leftMargin = px(4);
+        lp.leftMargin = px(12);
         bar.addView(col, lp);
         return bar;
     }

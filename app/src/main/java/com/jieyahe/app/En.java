@@ -258,6 +258,7 @@ final class En {
         m.put("自己的文件夹，没保存出来的文件这里看不到。", "'s private folders, so files that weren't saved out don't show here.");
         m.put("这个文件已经不在了", "This file no longer exists");
         m.put("打开所在文件夹", "Show in folder");
+        m.put("回到刚才的列表", "Back to the list");
         m.put("3 个月前的", "Older than 3 months");
         m.put("半年前的", "Older than 6 months");
         m.put("1 年前的", "Older than 1 year");
@@ -487,5 +488,6 @@ final class En {
         m.put("启封上次解压到一半被关掉了，这里面的文件不全：\n\n%s\n\n要删掉吗？会先放进「最近删除」，30 天内可以恢复。", "Qifeng was closed halfway through extracting, so the files here are incomplete:\n\n%s\n\nDelete? It goes to “Recently deleted” first and can be restored within 30 days.");
         m.put("留着", "Keep");
         m.put("文件夹套得太深了，没法复制", "These folders are nested too deeply to copy");
+        m.put("文件夹套得太深了，没法压缩", "These folders are nested too deeply to compress");
     }
 }

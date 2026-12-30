@@ -149,4 +149,17 @@ public class FileSafetyTest {
             assertFalse(e.getMessage(), MainActivity.describe(e).contains("重新下载"));
         }
     }
+
+    /** 可以点的路径：从「内部存储」一层一层到当前文件夹；不在里面就只有自己。 */
+    @Test
+    public void crumbsGoFromTheTopToHere() {
+        java.io.File top = new java.io.File("/storage/emulated/0");
+        java.io.File here = new java.io.File(top, "Download/启封/照片 (2)");
+        assertEquals(java.util.Arrays.asList(top, new java.io.File(top, "Download"), new java.io.File(top, "Download/启封"), here),
+                FileOps.crumbs(here, top));
+        assertEquals(java.util.Collections.singletonList(top), FileOps.crumbs(top, top));
+        // 名字只是开头一样，不算在里面
+        java.io.File other = new java.io.File("/storage/emulated/01/a");
+        assertEquals(java.util.Collections.singletonList(other), FileOps.crumbs(other, top));
+    }
 }

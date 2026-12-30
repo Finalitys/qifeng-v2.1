@@ -305,10 +305,11 @@ final class Archives {
 
         @Override
         void extract(File out, Progress p) throws Exception {
+            Names names = new Names(out);
             for (net.lingala.zip4j.model.FileHeader fh : zf.getFileHeaders()) {
                 if (p.cancelled()) throw new CancelledException();
                 if (skip(fh.getFileName(), fh.isDirectory())) continue;
-                File dst = resolve(out, fh.getFileName());
+                File dst = names.place(fh.getFileName(), fh.isDirectory());
                 if (dst == null) continue;
                 if (fh.isDirectory()) {
                     dst.mkdirs();
@@ -331,6 +332,7 @@ final class Archives {
                     }
                     throw e;
                 }
+                if (fh.getLastModifiedTime() != 0) keepTime(dst, fh.getLastModifiedTimeEpoch());
             }
         }
 
@@ -390,12 +392,13 @@ final class Archives {
         @Override
         void extract(File out, Progress p) throws Exception {
             byte[] buf = new byte[64 * 1024];
+            Names names = new Names(out);
             try {
                 SevenZArchiveEntry e;
                 while ((e = sz.getNextEntry()) != null) {
                     if (p.cancelled()) throw new CancelledException();
                     if (e.isAntiItem() || skip(nameOf(e), e.isDirectory())) continue;
-                    File dst = resolve(out, nameOf(e));
+                    File dst = names.place(nameOf(e), e.isDirectory());
                     if (dst == null) continue;
                     if (e.isDirectory()) {
                         dst.mkdirs();
@@ -417,6 +420,7 @@ final class Archives {
                     } finally {
                         if (!ok) dst.delete();
                     }
+                    if (e.getHasLastModifiedDate()) keepTime(dst, e.getLastModifiedDate().getTime());
                 }
             } catch (PasswordRequiredException e) {
                 throw new NeedPasswordException(pw != null);
@@ -520,6 +524,7 @@ final class Archives {
         @Override
         void extract(File out, Progress p) throws Exception {
             long h = openOrThrow(true);
+            Names names = new Names(out);
             try {
                 String[] n = new String[1];
                 long[] info = new long[3];
@@ -532,7 +537,7 @@ final class Archives {
                     boolean dir = (info[1] & Unrar.FILE_DIRECTORY) != 0;
                     boolean enc = (info[1] & Unrar.FILE_ENCRYPTED) != 0;
                     // 符号链接 / 硬链接一律不创建，防止指向压缩包外面的文件
-                    File dst = info[2] != 0 || skip(name, dir) ? null : resolve(out, name);
+                    File dst = info[2] != 0 || skip(name, dir) ? null : names.place(name, dir);
                     if (dst == null || dir) {
                         if (dst != null) dst.mkdirs();
                         rc = Unrar.process(h, null, null);
@@ -550,7 +555,7 @@ final class Archives {
                     if (rc != 0) {
                         dst.delete();
                         throw error(rc, enc);
-                    }
+                    }      // 日期由 unrar 自己写好
                 }
             } finally {
                 Unrar.close(h);
@@ -642,6 +647,27 @@ final class Archives {
             if (k == Kind.TAR && !tin.sawEnd) throw new EOFException("tar end marker missing");
         }
 
+        /**
+         * 压缩过的（tar.bz2 等）要读到底，解压库才会核对校验码。数据坏了可能正好变成一段 0，
+         * 看着像结束标记：不读完就会少了文件还说成功。
+         */
+        private void readToEnd(InputStream in, Progress p) throws IOException {
+            if (k == Kind.TAR) return;
+            byte[] buf = new byte[64 * 1024];
+            while (in.read(buf) != -1) if (p.cancelled()) throw new CancelledException();
+        }
+
+        /** 单文件压缩的日期：只有 gz 会记，没记是 0。 */
+        private long singleTime() {
+            if (k == Kind.GZ) {
+                try (GzipCompressorInputStream in = new GzipCompressorInputStream(openParts(f))) {
+                    return in.getMetaData().getModificationTime() * 1000;
+                } catch (IOException ignored) {
+                }
+            }
+            return 0;
+        }
+
         private static boolean skip(TarArchiveEntry e) {
             return e.isSymbolicLink() || e.isLink() || e.isCharacterDevice() || e.isBlockDevice() || e.isFIFO();
         }
@@ -671,17 +697,19 @@ final class Archives {
                     File dst = resolve(out, singleName);
                     p.onFile(singleName);
                     writeTo(in, dst, p);
+                    keepTime(dst, singleTime());
                 }
                 return;
             }
-            try (TarIn tin = new TarIn(openDecompressed())) {
+            Names names = new Names(out);
+            try (InputStream in = openDecompressed(); TarIn tin = new TarIn(in)) {
                 TarArchiveEntry e;
                 while ((e = tin.getNextEntry()) != null) {
                     if (p.cancelled()) throw new CancelledException();
                     if (skip(e) || !tin.canReadEntryData(e)) continue;
                     String name = tarName(e);
                     if (skip(name, e.isDirectory())) continue;
-                    File dst = resolve(out, name);
+                    File dst = names.place(name, e.isDirectory());
                     if (dst == null) continue;
                     if (e.isDirectory()) {
                         dst.mkdirs();
@@ -689,8 +717,10 @@ final class Archives {
                     }
                     p.onFile(name);
                     writeTo(tin, dst, p);
+                    keepTime(dst, e.getModTime().getTime());
                 }
                 checkEnd(tin);
+                readToEnd(in, p);
             }
         }
     }
@@ -699,22 +729,98 @@ final class Archives {
 
     /** 把压缩包里的路径安全地映射到输出目录下（防止 ../ 跳出目录）。 */
     static File resolve(File root, String name) throws IOException {
-        if (name == null) return null;
-        String[] parts = name.replace('\\', '/').split("/");
-        StringBuilder sb = new StringBuilder();
-        for (String part : parts) {
+        List<String> parts = cleanParts(name);
+        return parts.isEmpty() ? null : inside(root, String.join("/", parts));
+    }
+
+    private static final int MAX_PATH = 4000;      // 手机上整条路径最多 4096 字节，再长的根本建不出来
+
+    /** 路径拆成一段一段的安全名字，空的、「.」和「..」不要。长得离谱的（故意套几万层）直接拒绝，免得耗光内存。 */
+    private static List<String> cleanParts(String name) throws IOException {
+        List<String> out = new ArrayList<>();
+        if (name == null) return out;
+        int length = 0;
+        for (String part : name.replace('\\', '/').split("/")) {
             if (part.isEmpty() || part.equals(".") || part.equals("..")) continue;
             String c = cleanName(part);
             if (c.isEmpty()) continue;
-            if (sb.length() > 0) sb.append('/');
-            sb.append(c);
+            out.add(c);
+            length += c.length() + 1;
+            if (length > MAX_PATH) throw new IOException(L.t("无法创建文件夹：") + out.get(0));
         }
-        if (sb.length() == 0) return null;
-        File f = new File(root, sb.toString());
+        return out;
+    }
+
+    private static File inside(File root, String path) throws IOException {
+        File f = new File(root, path);
         String rc = root.getCanonicalPath();
         String fc = f.getCanonicalPath();
         if (!fc.startsWith(rc + File.separator)) return null;
         return f;
+    }
+
+    /**
+     * 解压时给每一项安排位置，和 resolve 一样安全，而且不会互相覆盖。
+     * 压缩包里不同的名字，到手机上可能变成一样的（? 和 * 都换成 _、只差大小写、太长被截短、
+     * 本来就有两个同名的，或者文件和文件夹同名）：后来的改成「名字 (2).后缀」，一个都不丢。
+     */
+    static final class Names {
+        private final File root;
+        private final java.util.Set<String> used = new java.util.HashSet<>();           // 用掉的位置（小写）
+        private final java.util.Map<String, String> dirs = new java.util.HashMap<>();    // 压缩包里的文件夹（小写）→ 实际的位置
+        private final java.util.Map<String, Integer> next = new java.util.HashMap<>();   // 撞名时下一个编号，重名很多时也快
+
+        /** root 是这次解压新建的文件夹。 */
+        Names(File root) {
+            this.root = root;
+        }
+
+        /** 这一项该放哪；名字里没有能用的部分就返回 null。文件每次都给新位置，同一个文件夹始终是同一个位置。 */
+        File place(String name, boolean dir) throws IOException {
+            List<String> parts = cleanParts(name);
+            if (parts.isEmpty()) return null;
+            int folders = dir ? parts.size() : parts.size() - 1;
+            String asked = "", at = "";
+            for (int i = 0; i < folders; i++) {
+                asked += key(parts.get(i)) + "/";
+                String d = dirs.get(asked);
+                if (d == null) {
+                    d = free(at, parts.get(i), true);
+                    dirs.put(asked, d);
+                }
+                at = d + "/";
+            }
+            return inside(root, dir ? at : free(at, parts.get(folders), false));
+        }
+
+        private String free(String at, String name, boolean dir) {
+            String path = at + name, k = key(path);
+            if (used.contains(k)) {
+                int dot = dir ? -1 : name.lastIndexOf('.');
+                String base = dot > 0 ? name.substring(0, dot) : name, ext = dot > 0 ? name.substring(dot) : "";
+                int i = next.getOrDefault(k, 2);
+                String p;
+                do {
+                    p = at + base + " (" + i++ + ")" + ext;
+                } while (used.contains(key(p)));
+                next.put(k, i);
+                path = p;
+            }
+            used.add(key(path));
+            return path;
+        }
+
+        /** 手机存储不分大小写，é 这类字的两种写法也算同一个。 */
+        private static String key(String s) {
+            return java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
+        }
+    }
+
+    private static final long NO_DATE = 315_705_600_000L;      // 1980-01-03：zip 没记日期时常写成 1980-01-01
+
+    /** 解压出来的文件用压缩包里记的日期；没记就不动。改不了也不影响解压。 */
+    static void keepTime(File f, long time) {
+        if (time > NO_DATE) f.setLastModified(time);
     }
 
     private static final Pattern APK_TAIL = Pattern.compile("(?i)^(.+\\.apk)\\.\\d{1,2}$");
